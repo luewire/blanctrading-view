@@ -1,0 +1,24 @@
+[Unit]
+Description=Refresh open OKX paper-trade marks
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=vibetrading
+Group=vibetrading
+WorkingDirectory=/opt/vibe-trading
+Environment=HOME=/home/vibetrading
+ExecStart=/opt/vibe-trading/.venv/bin/python /opt/vibe-trading/run_paper_monitor_once.py
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/vibetrading/.vibe-trading
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+MemoryMax=256M

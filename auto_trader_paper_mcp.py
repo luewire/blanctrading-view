@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""Paper-only OKX trade simulator. Contains no order, transfer, or withdrawal calls."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import sqlite3
+import uuid
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from mcp.server.fastmcp import FastMCP
+from okx_account_mcp import get_okx_account_context
+from okx_signal_mcp import _api_get, calculate_okx_signal_size
+
+
+MAX_RISK_FRACTION = Decimal("0.005")
+DAILY_STOP_FRACTION = Decimal("0.01")
+PENDING_LIFETIME = timedelta(hours=6)
+JAKARTA = ZoneInfo("Asia/Jakarta")
+DATA_DIR = Path.home() / ".vibe-trading" / "auto-trader-paper"
+DATABASE = DATA_DIR / "paper.sqlite3"
+LOCKFILE = DATA_DIR / "paper.lock"
+mcp = FastMCP("okx-auto-trader-paper")
+os.umask(0o077)
+
+
+def _decimal(value: object, label: str) -> Decimal:
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError(f"{label} must be a valid number.") from None
+    if not number.is_finite():
+        raise ValueError(f"{label} must be finite.")
+    return number
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _db() -> sqlite3.Connection:
+    DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(DATA_DIR, 0o700)
+    connection = sqlite3.connect(DATABASE, timeout=5, isolation_level=None)
+    os.chmod(DATABASE, 0o600)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("""CREATE TABLE IF NOT EXISTS paper_trades (
+        id TEXT PRIMARY KEY, inst_id TEXT NOT NULL, market_type TEXT NOT NULL,
+        side TEXT NOT NULL, entry_low TEXT NOT NULL, entry_high TEXT NOT NULL,
+        stop_price TEXT NOT NULL, target_price TEXT NOT NULL, size TEXT NOT NULL,
+        unit_multiplier TEXT NOT NULL, notional_usd TEXT NOT NULL, risk_cap_usd TEXT NOT NULL,
+        status TEXT NOT NULL, mark_at_stage TEXT NOT NULL, entry_price TEXT,
+        last_price TEXT, day_mark TEXT, day_mark_date TEXT, opened_at TEXT,
+        closed_at TEXT, exit_price TEXT, pnl_usd TEXT, daily_pnl_usd TEXT,
+        expires_at TEXT NOT NULL, reason TEXT
+    )""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS paper_daily (
+        local_date TEXT PRIMARY KEY, equity_usd TEXT NOT NULL, realized_pnl_usd TEXT NOT NULL
+    )""")
+    return connection
+
+
+def _lock_context():
+    DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(DATA_DIR, 0o700)
+    lock = LOCKFILE.open("a+")
+    os.chmod(LOCKFILE, 0o600)
+    return lock
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _guard_row(db: sqlite3.Connection, equity: Decimal) -> sqlite3.Row:
+    day = _now().astimezone(JAKARTA).date().isoformat()
+    db.execute(
+        "INSERT OR IGNORE INTO paper_daily(local_date,equity_usd,realized_pnl_usd) VALUES(?,?,?)",
+        (day, str(equity), "0"),
+    )
+    return db.execute("SELECT * FROM paper_daily WHERE local_date=?", (day,)).fetchone()
+
+
+def _daily_pnl(db: sqlite3.Connection, day_row: sqlite3.Row) -> Decimal:
+    pnl = Decimal(day_row["realized_pnl_usd"])
+    day = day_row["local_date"]
+    for trade in db.execute("SELECT * FROM paper_trades WHERE status='OPEN'"):
+        if trade["day_mark_date"] == day:
+            direction = Decimal("1") if trade["side"] == "LONG" else Decimal("-1")
+            pnl += (
+                Decimal(trade["size"]) * Decimal(trade["unit_multiplier"]) * direction
+                * (Decimal(trade["last_price"]) - Decimal(trade["day_mark"]))
+            )
+    return pnl
+
+
+def _candidate_size(
+    inst_id: str, side: str, entry: Decimal, stop: Decimal,
+    equity: Decimal, available: Decimal,
+) -> dict:
+    raw = calculate_okx_signal_size(
+        inst_id=inst_id, side=side.lower(), entry_price=float(entry), stop_price=float(stop),
+        equity_usd=float(equity), available_equity_usd=float(available),
+    )
+    result = json.loads(raw)
+    if not result.get("eligible"):
+        raise ValueError("Sizing ditolak: " + str(result.get("reason", "risiko tidak lolos")))
+    return result
+
+
+def _account_equity() -> tuple[Decimal, Decimal]:
+    """Use the existing read-only account connection; never accept model-invented equity."""
+    context = json.loads(get_okx_account_context())
+    equity = _decimal(context["equity"]["portfolio"]["total_equity_usd"], "portfolio equity")
+    available = _decimal(context["equity"]["trading_account"]["available_equity_usd"], "available Trading equity")
+    return equity, available
+
+
+def _fresh_price(inst_id: str) -> Decimal:
+    if inst_id.endswith("-USDT-SWAP"):
+        rows = _api_get("/api/v5/public/mark-price", {"instType": "SWAP", "instId": inst_id})
+        row = next((item for item in rows if item.get("instId") == inst_id), None)
+        field, ts_field = "markPx", "ts"
+    else:
+        rows = _api_get("/api/v5/market/ticker", {"instId": inst_id})
+        row = next((item for item in rows if item.get("instId") == inst_id), None)
+        field, ts_field = "last", "ts"
+    if not row or not row.get(field) or not row.get(ts_field):
+        raise ValueError("OKX tidak mengembalikan harga dan waktu terbaru untuk instrumen ini.")
+    timestamp_ms = int(row[ts_field])
+    age_ms = int(_now().timestamp() * 1000) - timestamp_ms
+    if age_ms < -5000 or age_ms > 30_000:
+        raise ValueError("Harga OKX basi atau timestamp tidak valid; simulasi ditahan.")
+    return _decimal(row[field], "OKX mark/last price")
+
+
+@mcp.tool()
+def stage_paper_signal(
+    inst_id: str,
+    market_type: str,
+    side: str,
+    entry_low: float,
+    entry_high: float,
+    stop_price: float,
+    target_price: float,
+    trigger_confirmed: bool,
+    reason: str,
+) -> str:
+    """Stage one paper-only signal. It never submits an OKX order.
+
+    Call only after complete 4H/1H/15m analysis and a confirmed trigger. Entry must
+    still be within reach; the paper entry remains pending for at most six hours.
+    """
+    inst_id = inst_id.strip().upper()
+    market_type = market_type.strip().upper()
+    side = side.strip().upper()
+    if market_type not in {"SPOT", "PERP"} or side not in {"LONG", "SHORT"}:
+        raise ValueError("market_type must be SPOT or PERP and side LONG or SHORT.")
+    if market_type == "SPOT" and side != "LONG":
+        raise ValueError("Paper spot signals support LONG only.")
+    if market_type == "SPOT" and not inst_id.endswith("-USDT"):
+        raise ValueError("Use an exact USDT spot instrument ID.")
+    if market_type == "PERP" and not inst_id.endswith("-USDT-SWAP"):
+        raise ValueError("Use an exact linear USDT swap instrument ID.")
+    if not trigger_confirmed:
+        raise ValueError("No paper trade staged: the 15m trigger is not confirmed.")
+    low, high = _decimal(entry_low, "entry_low"), _decimal(entry_high, "entry_high")
+    stop, target = _decimal(stop_price, "stop_price"), _decimal(target_price, "target_price")
+    equity, available = _account_equity()
+    mark = _fresh_price(inst_id)
+    if min(low, high, stop, target, equity, available, mark) <= 0 or low > high:
+        raise ValueError("Prices, equity, and available Trading equity must be positive; entry zone must be ordered.")
+    entry = (low + high) / 2
+    if side == "LONG" and not (stop < low <= high < target):
+        raise ValueError("LONG requires stop below entry zone and target above it.")
+    if side == "SHORT" and not (target < low <= high < stop):
+        raise ValueError("SHORT requires target below entry zone and stop above it.")
+    risk_distance = abs(entry - stop)
+    reward_distance = abs(target - entry)
+    if reward_distance / risk_distance < Decimal("1.5"):
+        raise ValueError("Paper signal rejected: TP1 reward/risk is below 1:1.5.")
+
+    sizing = _candidate_size(inst_id, side, entry, stop, equity, available)
+    size = _decimal(sizing["maximum_size"], "maximum_size")
+    notional = _decimal(sizing["estimated_notional_usd"], "estimated_notional_usd")
+    risk_cap = equity * MAX_RISK_FRACTION
+    planned_loss = _decimal(sizing["planned_price_loss_at_stop_usd"], "planned_price_loss_at_stop_usd")
+    unit_multiplier = planned_loss / (size * risk_distance)
+    if planned_loss > risk_cap * Decimal("0.8") or size <= 0:
+        raise ValueError("Paper signal rejected: planned loss exceeds the 0.5% risk policy.")
+    if market_type == "PERP" and notional > available * 3:
+        raise ValueError("Paper signal rejected: notional exceeds the 3x isolated cap.")
+
+    now = _now()
+    signal_id = str(uuid.uuid4())
+    with _lock_context() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        db = _db()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            daily = _guard_row(db, equity)
+            daily_pnl = _daily_pnl(db, daily)
+            daily_limit = Decimal(daily["equity_usd"]) * DAILY_STOP_FRACTION
+            if daily_pnl <= -daily_limit:
+                raise ValueError("Paper daily stop reached; no new signal staged.")
+            if market_type == "PERP":
+                reserved = db.execute(
+                    "SELECT 1 FROM paper_trades WHERE market_type='PERP' AND status IN ('PENDING','OPEN') LIMIT 1"
+                ).fetchone()
+                if reserved:
+                    raise ValueError("Only one pending/open paper perpetual position is allowed.")
+            if db.execute(
+                "SELECT 1 FROM paper_trades WHERE inst_id=? AND status IN ('PENDING','OPEN') LIMIT 1",
+                (inst_id,),
+            ).fetchone():
+                raise ValueError("This instrument already has a pending/open paper trade.")
+            db.execute("""INSERT INTO paper_trades(
+                id,inst_id,market_type,side,entry_low,entry_high,stop_price,target_price,
+                size,unit_multiplier,notional_usd,risk_cap_usd,status,mark_at_stage,
+                last_price,expires_at,reason
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                signal_id, inst_id, market_type, side, str(low), str(high), str(stop), str(target),
+                str(size), str(unit_multiplier), str(notional), str(risk_cap), "PENDING",
+                str(mark), str(mark), (now + PENDING_LIFETIME).isoformat(), str(reason)[:500],
+            ))
+            db.execute("COMMIT")
+        except Exception:
+            db.execute("ROLLBACK")
+            raise
+        finally:
+            db.close()
+    return _json({
+        "paper_only": True, "status": "PENDING", "signal_id": signal_id,
+        "instrument": inst_id, "market_type": market_type, "side": side,
+        "entry_zone": [str(low), str(high)], "stop": str(stop), "target": str(target),
+        "maximum_size": str(size), "estimated_notional_usd": str(notional),
+        "planned_price_loss_usd": str(planned_loss), "risk_cap_usd": str(risk_cap),
+        "daily_stop_usd": str(daily_limit), "expires_at_utc": (now + PENDING_LIFETIME).isoformat(),
+        "note": "No OKX order was sent. Pending entry fills only after an observed mark enters the zone.",
+    })
+
+
+@mcp.tool()
+def observe_paper_market(inst_id: str) -> str:
+    """Fetch a fresh OKX mark/last price and update the paper ledger; never sends any order."""
+    inst_id = inst_id.strip().upper()
+    price = _fresh_price(inst_id)
+    now = _now()
+    today = now.astimezone(JAKARTA).date().isoformat()
+    events: list[dict] = []
+    with _lock_context() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        db = _db()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute(
+                "SELECT * FROM paper_trades WHERE inst_id=? AND status IN ('PENDING','OPEN')", (inst_id,)
+            ).fetchall()
+            for trade in rows:
+                if trade["status"] == "PENDING":
+                    if now >= datetime.fromisoformat(trade["expires_at"]):
+                        db.execute("UPDATE paper_trades SET status='EXPIRED',last_price=? WHERE id=?", (str(price), trade["id"]))
+                        events.append({"signal_id": trade["id"], "event": "EXPIRED"})
+                        continue
+                    low, high = Decimal(trade["entry_low"]), Decimal(trade["entry_high"])
+                    if low <= price <= high:
+                        db.execute("""UPDATE paper_trades SET status='OPEN',entry_price=?,last_price=?,
+                            day_mark=?,day_mark_date=?,opened_at=? WHERE id=?""",
+                            (str(price), str(price), str(price), today, now.isoformat(), trade["id"]))
+                        events.append({"signal_id": trade["id"], "event": "PAPER_FILLED", "fill_price": str(price)})
+                    else:
+                        db.execute("UPDATE paper_trades SET last_price=? WHERE id=?", (str(price), trade["id"]))
+                    continue
+
+                day_mark = Decimal(trade["day_mark"])
+                if trade["day_mark_date"] != today:
+                    day_mark = price
+                    db.execute("UPDATE paper_trades SET day_mark=?,day_mark_date=? WHERE id=?",
+                               (str(price), today, trade["id"]))
+                side = trade["side"]
+                stop, target = Decimal(trade["stop_price"]), Decimal(trade["target_price"])
+                exit_reason = None
+                if (side == "LONG" and price <= stop) or (side == "SHORT" and price >= stop):
+                    exit_reason = "STOP"
+                elif (side == "LONG" and price >= target) or (side == "SHORT" and price <= target):
+                    exit_reason = "TP1"
+                if exit_reason:
+                    entry = Decimal(trade["entry_price"])
+                    direction = Decimal("1") if side == "LONG" else Decimal("-1")
+                    multiplier = Decimal(trade["unit_multiplier"])
+                    total_pnl = Decimal(trade["size"]) * multiplier * direction * (price - entry)
+                    daily_leg = Decimal(trade["size"]) * multiplier * direction * (price - day_mark)
+                    daily = db.execute("SELECT * FROM paper_daily WHERE local_date=?", (today,)).fetchone()
+                    if daily is None:
+                        daily = _guard_row(db, Decimal(trade["risk_cap_usd"]) / MAX_RISK_FRACTION)
+                    daily_realized = Decimal(daily["realized_pnl_usd"]) + daily_leg
+                    db.execute("UPDATE paper_daily SET realized_pnl_usd=? WHERE local_date=?",
+                               (str(daily_realized), today))
+                    db.execute("""UPDATE paper_trades SET status='CLOSED',last_price=?,exit_price=?,
+                        closed_at=?,pnl_usd=?,daily_pnl_usd=?,reason=? WHERE id=?""",
+                        (str(price), str(price), now.isoformat(), str(total_pnl), str(daily_leg), exit_reason, trade["id"]))
+                    events.append({"signal_id": trade["id"], "event": "PAPER_CLOSED", "reason": exit_reason,
+                                   "exit_price": str(price), "pnl_usd": str(total_pnl), "daily_pnl_usd": str(daily_leg)})
+                else:
+                    db.execute("UPDATE paper_trades SET last_price=? WHERE id=?", (str(price), trade["id"]))
+            db.execute("COMMIT")
+        except Exception:
+            db.execute("ROLLBACK")
+            raise
+        finally:
+            db.close()
+    return _json({"paper_only": True, "instrument": inst_id, "mark_price": str(price), "events": events,
+                  "note": "Simulated outcomes use observed marks and do not represent executable fills."})
+
+
+@mcp.tool()
+def get_paper_trader_status() -> str:
+    """Show paper-only state and daily loss gate using the existing read-only account."""
+    equity, _available = _account_equity()
+    with _lock_context() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        db = _db()
+        try:
+            daily = _guard_row(db, equity)
+            trades = [dict(row) for row in db.execute(
+                """SELECT id,inst_id,market_type,side,status,entry_low,entry_high,entry_price,
+                stop_price,target_price,size,last_price,pnl_usd,reason,expires_at
+                FROM paper_trades WHERE status IN ('PENDING','OPEN') ORDER BY rowid DESC"""
+            )]
+            pnl = _daily_pnl(db, daily)
+            loss_limit = Decimal(daily["equity_usd"]) * DAILY_STOP_FRACTION
+            return _json({
+                "paper_only": True, "local_date_wib": daily["local_date"],
+                "daily_start_equity_usd": daily["equity_usd"], "daily_pnl_usd": str(pnl),
+                "daily_loss_limit_usd": str(loss_limit), "new_entries_allowed": pnl > -loss_limit,
+                "max_perp_positions": 1, "per_signal_risk_fraction": str(MAX_RISK_FRACTION),
+                "open_or_pending": trades,
+            })
+        finally:
+            db.close()
+
+
+def monitor_paper_trades_once() -> str:
+    """Refresh every active paper instrument; used by the lightweight local monitor."""
+    DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    db = _db()
+    try:
+        instruments = [row[0] for row in db.execute(
+            "SELECT DISTINCT inst_id FROM paper_trades WHERE status IN ('PENDING','OPEN')"
+        )]
+    finally:
+        db.close()
+    results = []
+    for inst_id in instruments:
+        try:
+            results.append(json.loads(observe_paper_market(inst_id)))
+        except Exception as exc:
+            results.append({"instrument": inst_id, "error": str(exc)[:200], "fail_closed": True})
+    return _json({"paper_only": True, "instruments_checked": len(instruments), "results": results})
+
+
+@mcp.tool()
+def monitor_paper_trades() -> str:
+    """Refresh every active paper position using current OKX public prices."""
+    return monitor_paper_trades_once()
+
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")

@@ -1,0 +1,29 @@
+{
+  "mcpServers": {
+    "okx-market-signal": {
+      "command": "/opt/vibe-trading/.venv/bin/python",
+      "args": ["/opt/vibe-trading/okx_signal_mcp.py"],
+      "enabledTools": ["scan_okx_market", "calculate_okx_signal_size"]
+    },
+    "okx-readonly-account": {
+      "command": "/opt/vibe-trading/.venv/bin/python",
+      "args": ["/opt/vibe-trading/okx_account_mcp.py"],
+      "enabledTools": ["get_okx_account_context"]
+    },
+    "okx-auto-trader-paper": {
+      "command": "/opt/vibe-trading/.venv/bin/python",
+      "args": ["/opt/vibe-trading/auto_trader_paper_mcp.py"],
+      "enabledTools": [
+        "stage_paper_signal",
+        "observe_paper_market",
+        "get_paper_trader_status",
+        "monitor_paper_trades"
+      ]
+    },
+    "telegram-report": {
+      "command": "/opt/vibe-trading/.venv/bin/python",
+      "args": ["/opt/vibe-trading/telegram_report_mcp.py"],
+      "enabledTools": ["send_report"]
+    }
+  }
+}

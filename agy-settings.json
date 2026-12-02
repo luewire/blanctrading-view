@@ -1,0 +1,23 @@
+{
+  "agentMode": "default",
+  "permissions": {
+    "allow": [
+      "mcp(okx-market-signal/scan_okx_market)",
+      "mcp(okx-market-signal/calculate_okx_signal_size)",
+      "mcp(okx-readonly-account/get_okx_account_context)",
+      "mcp(okx-auto-trader-paper/stage_paper_signal)",
+      "mcp(okx-auto-trader-paper/observe_paper_market)",
+      "mcp(okx-auto-trader-paper/get_paper_trader_status)",
+      "mcp(okx-auto-trader-paper/monitor_paper_trades)",
+      "mcp(telegram-report/send_report)"
+    ],
+    "deny": [
+      "command(*)",
+      "unsandboxed(*)",
+      "read_file(*)",
+      "write_file(*)",
+      "read_url(*)",
+      "execute_url(*)"
+    ]
+  }
+}
