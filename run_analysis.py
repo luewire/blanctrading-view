@@ -74,7 +74,7 @@ def main() -> int:
             prompt = PROMPT_FILE.read_text(encoding="utf-8").strip()
             if manual:
                 prompt = prompt.replace(
-                    "Jalankan satu siklus SIMULASI paper trading OKX setiap 6 jam.",
+                    "Jalankan satu siklus SIMULASI paper trading OKX setiap jam.",
                     "Jalankan satu siklus SIMULASI paper trading OKX sekarang atas permintaan Telegram /analyze. Jangan membuat jadwal baru.",
                     1,
                 )

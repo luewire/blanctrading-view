@@ -16,10 +16,13 @@ from zoneinfo import ZoneInfo
 from mcp.server.fastmcp import FastMCP
 from okx_account_mcp import get_okx_account_context
 from okx_signal_mcp import _api_get, calculate_okx_signal_size
+from paper_risk import estimate_isolated_liquidation_price, stop_precedes_liquidation
 
 
 MAX_RISK_FRACTION = Decimal("0.005")
 DAILY_STOP_FRACTION = Decimal("0.01")
+PAPER_MAX_LEVERAGE = Decimal("20")
+LIQUIDATION_STOP_BUFFER = Decimal("0.01")
 PENDING_LIFETIME = timedelta(hours=6)
 JAKARTA = ZoneInfo("Asia/Jakarta")
 DATA_DIR = Path.home() / ".vibe-trading" / "auto-trader-paper"
@@ -58,8 +61,14 @@ def _db() -> sqlite3.Connection:
         status TEXT NOT NULL, mark_at_stage TEXT NOT NULL, entry_price TEXT,
         last_price TEXT, day_mark TEXT, day_mark_date TEXT, opened_at TEXT,
         closed_at TEXT, exit_price TEXT, pnl_usd TEXT, daily_pnl_usd TEXT,
-        expires_at TEXT NOT NULL, reason TEXT
+        expires_at TEXT NOT NULL, reason TEXT, simulated_leverage TEXT,
+        liquidation_price TEXT
     )""")
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(paper_trades)")}
+    if "simulated_leverage" not in columns:
+        connection.execute("ALTER TABLE paper_trades ADD COLUMN simulated_leverage TEXT")
+    if "liquidation_price" not in columns:
+        connection.execute("ALTER TABLE paper_trades ADD COLUMN liquidation_price TEXT")
     connection.execute("""CREATE TABLE IF NOT EXISTS paper_daily (
         local_date TEXT PRIMARY KEY, equity_usd TEXT NOT NULL, realized_pnl_usd TEXT NOT NULL
     )""")
@@ -120,6 +129,24 @@ def _account_equity() -> tuple[Decimal, Decimal]:
     equity = _decimal(context["equity"]["portfolio"]["total_equity_usd"], "portfolio equity")
     available = _decimal(context["equity"]["trading_account"]["available_equity_usd"], "available Trading equity")
     return equity, available
+
+
+def _perp_liquidation_price(inst_id: str, side: str, entry: Decimal, size: Decimal) -> Decimal:
+    """Estimate isolated liquidation using the instrument's public OKX tier MMR."""
+    inst_family = inst_id.removesuffix("-SWAP")
+    rows = _api_get("/api/v5/public/position-tiers", {
+        "instType": "SWAP", "uly": inst_family, "tdMode": "isolated",
+    })
+    for tier in rows:
+        minimum = _decimal(tier.get("minSz"), "OKX tier minimum size")
+        maximum = _decimal(tier.get("maxSz"), "OKX tier maximum size")
+        if minimum <= size <= maximum:
+            max_leverage = _decimal(tier.get("maxLever"), "OKX tier maximum leverage")
+            if max_leverage < PAPER_MAX_LEVERAGE:
+                raise ValueError("Paper signal rejected: this OKX position tier does not allow the 20x paper cap.")
+            mmr = _decimal(tier.get("mmr"), "OKX maintenance margin rate")
+            return estimate_isolated_liquidation_price(entry, side, PAPER_MAX_LEVERAGE, mmr)
+    raise ValueError("Paper signal rejected: OKX isolated position tier/MMR was unavailable for this size.")
 
 
 def _fresh_price(inst_id: str) -> Decimal:
@@ -194,8 +221,16 @@ def stage_paper_signal(
     unit_multiplier = planned_loss / (size * risk_distance)
     if planned_loss > risk_cap * Decimal("0.8") or size <= 0:
         raise ValueError("Paper signal rejected: planned loss exceeds the 0.5% risk policy.")
-    if market_type == "PERP" and notional > available * 3:
-        raise ValueError("Paper signal rejected: notional exceeds the 3x isolated cap.")
+    simulated_leverage = PAPER_MAX_LEVERAGE if market_type == "PERP" else Decimal("1")
+    liquidation_price = None
+    if market_type == "PERP":
+        if notional > available * PAPER_MAX_LEVERAGE:
+            raise ValueError("Paper signal rejected: notional exceeds the 20x isolated cap.")
+        liquidation_price = _perp_liquidation_price(inst_id, side, entry, size)
+        if not stop_precedes_liquidation(
+            side, stop, liquidation_price, entry, LIQUIDATION_STOP_BUFFER,
+        ):
+            raise ValueError("Paper signal rejected: stop is not at least 1% of entry ahead of the estimated liquidation price.")
 
     now = _now()
     signal_id = str(uuid.uuid4())
@@ -223,11 +258,12 @@ def stage_paper_signal(
             db.execute("""INSERT INTO paper_trades(
                 id,inst_id,market_type,side,entry_low,entry_high,stop_price,target_price,
                 size,unit_multiplier,notional_usd,risk_cap_usd,status,mark_at_stage,
-                last_price,expires_at,reason
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                last_price,expires_at,reason,simulated_leverage,liquidation_price
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
                 signal_id, inst_id, market_type, side, str(low), str(high), str(stop), str(target),
                 str(size), str(unit_multiplier), str(notional), str(risk_cap), "PENDING",
                 str(mark), str(mark), (now + PENDING_LIFETIME).isoformat(), str(reason)[:500],
+                str(simulated_leverage), str(liquidation_price) if liquidation_price is not None else None,
             ))
             db.execute("COMMIT")
         except Exception:
@@ -240,6 +276,8 @@ def stage_paper_signal(
         "instrument": inst_id, "market_type": market_type, "side": side,
         "entry_zone": [str(low), str(high)], "stop": str(stop), "target": str(target),
         "maximum_size": str(size), "estimated_notional_usd": str(notional),
+        "simulated_leverage": str(simulated_leverage),
+        "estimated_liquidation_price": str(liquidation_price) if liquidation_price is not None else None,
         "planned_price_loss_usd": str(planned_loss), "risk_cap_usd": str(risk_cap),
         "daily_stop_usd": str(daily_limit), "expires_at_utc": (now + PENDING_LIFETIME).isoformat(),
         "note": "No OKX order was sent. Pending entry fills only after an observed mark enters the zone.",
@@ -286,7 +324,17 @@ def observe_paper_market(inst_id: str) -> str:
                 side = trade["side"]
                 stop, target = Decimal(trade["stop_price"]), Decimal(trade["target_price"])
                 exit_reason = None
-                if (side == "LONG" and price <= stop) or (side == "SHORT" and price >= stop):
+                exit_price = price
+                raw_liquidation = trade["liquidation_price"]
+                liq_price = Decimal(raw_liquidation) if raw_liquidation else None
+                liquidated = liq_price is not None and (
+                    (side == "LONG" and price <= liq_price)
+                    or (side == "SHORT" and price >= liq_price)
+                )
+                if liquidated:
+                    exit_reason = "LIQUIDATION_ESTIMATE"
+                    exit_price = liq_price
+                elif (side == "LONG" and price <= stop) or (side == "SHORT" and price >= stop):
                     exit_reason = "STOP"
                 elif (side == "LONG" and price >= target) or (side == "SHORT" and price <= target):
                     exit_reason = "TP1"
@@ -294,8 +342,8 @@ def observe_paper_market(inst_id: str) -> str:
                     entry = Decimal(trade["entry_price"])
                     direction = Decimal("1") if side == "LONG" else Decimal("-1")
                     multiplier = Decimal(trade["unit_multiplier"])
-                    total_pnl = Decimal(trade["size"]) * multiplier * direction * (price - entry)
-                    daily_leg = Decimal(trade["size"]) * multiplier * direction * (price - day_mark)
+                    total_pnl = Decimal(trade["size"]) * multiplier * direction * (exit_price - entry)
+                    daily_leg = Decimal(trade["size"]) * multiplier * direction * (exit_price - day_mark)
                     daily = db.execute("SELECT * FROM paper_daily WHERE local_date=?", (today,)).fetchone()
                     if daily is None:
                         daily = _guard_row(db, Decimal(trade["risk_cap_usd"]) / MAX_RISK_FRACTION)
@@ -304,9 +352,11 @@ def observe_paper_market(inst_id: str) -> str:
                                (str(daily_realized), today))
                     db.execute("""UPDATE paper_trades SET status='CLOSED',last_price=?,exit_price=?,
                         closed_at=?,pnl_usd=?,daily_pnl_usd=?,reason=? WHERE id=?""",
-                        (str(price), str(price), now.isoformat(), str(total_pnl), str(daily_leg), exit_reason, trade["id"]))
+                        (str(price), str(exit_price), now.isoformat(), str(total_pnl), str(daily_leg), exit_reason, trade["id"]))
                     events.append({"signal_id": trade["id"], "event": "PAPER_CLOSED", "reason": exit_reason,
-                                   "exit_price": str(price), "pnl_usd": str(total_pnl), "daily_pnl_usd": str(daily_leg)})
+                                   "observed_price": str(price), "exit_price": str(exit_price),
+                                   "estimated_liquidation_price": str(liq_price) if liq_price is not None else None,
+                                   "pnl_usd": str(total_pnl), "daily_pnl_usd": str(daily_leg)})
                 else:
                     db.execute("UPDATE paper_trades SET last_price=? WHERE id=?", (str(price), trade["id"]))
             db.execute("COMMIT")
@@ -330,7 +380,8 @@ def get_paper_trader_status() -> str:
             daily = _guard_row(db, equity)
             trades = [dict(row) for row in db.execute(
                 """SELECT id,inst_id,market_type,side,status,entry_low,entry_high,entry_price,
-                stop_price,target_price,size,last_price,pnl_usd,reason,expires_at
+                stop_price,target_price,size,last_price,pnl_usd,reason,expires_at,
+                simulated_leverage,liquidation_price
                 FROM paper_trades WHERE status IN ('PENDING','OPEN') ORDER BY rowid DESC"""
             )]
             pnl = _daily_pnl(db, daily)

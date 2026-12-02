@@ -29,7 +29,7 @@ REQUEST_INTERVAL = 0.11
 STABLE_BASES = {"USDT", "USDC", "USDE", "DAI", "TUSD", "FDUSD", "USDD", "PYUSD"}
 MAX_RISK_FRACTION = Decimal("0.005")
 PRICE_RISK_FRACTION = Decimal("0.8")
-MAX_SIGNAL_LEVERAGE = Decimal("3")
+MAX_SIGNAL_LEVERAGE = Decimal("20")
 
 mcp = FastMCP("okx-market-signal")
 _last_request_at = 0.0
@@ -70,7 +70,8 @@ def calculate_okx_signal_size(
 ) -> str:
     """Calculate read-only maximum spot units or linear USDT swap contracts for the 0.5% risk cap.
 
-    Futures sizing is restricted to linear USDT swaps at no more than 3x notional-to-available-equity.
+    Paper futures sizing is restricted to linear USDT swaps at no more than 20x
+    notional-to-available-Trading-equity. This never submits an order.
     Twenty percent of the risk cap is withheld as a reserve; this estimates stop-price loss only and
     excludes unknown account-specific fees, funding, and gap/slippage risk. It never submits orders.
     """

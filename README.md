@@ -14,7 +14,7 @@ This package is paper-only. It has no live order, transfer, or withdrawal code.
 ## Services
 
 - `vibe-trading-analysis.service`: Telegram `/analyze` listener.
-- `vibe-trading-cycle.timer`: scheduled analysis at 00:00, 06:00, 12:00, and 18:00 WIB.
+- `vibe-trading-cycle.timer`: scheduled paper analysis every hour, around the clock.
 - `vibe-trading-paper-monitor.timer`: refreshes simulated paper entries/exits every minute.
 
 Credentials are intentionally not included in this package. The services must remain disabled until the user separately authorizes sending the named OKX read-only credentials and Telegram bot token/chat destination to this VPS, and Antigravity CLI is authenticated by the user.

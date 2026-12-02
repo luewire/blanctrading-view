@@ -1,5 +1,5 @@
 [Unit]
-Description=Scheduled OKX paper-analysis cycle
+Description=Hourly OKX paper-analysis cycle
 After=network-online.target
 Wants=network-online.target
 
