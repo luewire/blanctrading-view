@@ -1,0 +1,23 @@
+# Local credentials and user-specific configuration
+.env
+.env.*
+!.env.example
+telegram_report.json
+okx_readonly.json
+configure_vps_credentials.py
+transfer_vps_credentials.py
+
+# Local runtime state and Python artifacts
+.venv/
+__pycache__/
+*.py[cod]
+*.sqlite
+*.sqlite3
+*.db
+*.db-*
+*.lock
+
+# Local auth/session material
+.gemini/
+.ssh/
+credentials/

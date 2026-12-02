@@ -27,6 +27,7 @@ install -d -o vibetrading -g vibetrading -m 0700 "$BOT_HOME/.local/bin"
 
 for file in \
   auto_trader_paper_mcp.py \
+  paper_risk.py \
   okx_account_mcp.py \
   okx_signal_mcp.py \
   okx_transport.py \
