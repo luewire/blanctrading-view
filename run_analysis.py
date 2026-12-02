@@ -11,12 +11,14 @@ import subprocess
 import sys
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 
 HOME = Path.home()
 DATA = HOME / ".vibe-trading"
 CONFIG = DATA / "telegram_report.json"
+TRAINING_STATE = DATA / "paper_training.json"
 PROMPT_FILE = Path(__file__).with_name("paper_cycle_prompt.txt")
 LOCK = DATA / "analysis.lock"
 AGY = HOME / ".local" / "bin" / "agy"
@@ -58,6 +60,17 @@ def main() -> int:
     except (OSError, ValueError, KeyError, RuntimeError, json.JSONDecodeError):
         return 2
 
+    if not manual and TRAINING_STATE.exists():
+        try:
+            state_info = TRAINING_STATE.stat()
+            if state_info.st_uid != os.getuid() or stat.S_IMODE(state_info.st_mode) & 0o077:
+                return 2
+            training = json.loads(TRAINING_STATE.read_text(encoding="utf-8"))
+            if training.get("report_sent") or datetime.now(timezone.utc) >= datetime.fromisoformat(training["ends_at"]):
+                return 0
+        except (OSError, ValueError, KeyError, json.JSONDecodeError):
+            return 2
+
     with LOCK.open("a+") as lock:
         os.chmod(LOCK, 0o600)
         try:
@@ -71,13 +84,16 @@ def main() -> int:
             return 0
 
         try:
-            prompt = PROMPT_FILE.read_text(encoding="utf-8").strip()
+            prompt_lines = PROMPT_FILE.read_text(encoding="utf-8").strip().splitlines()
             if manual:
-                prompt = prompt.replace(
-                    "Jalankan satu siklus SIMULASI paper trading OKX setiap jam.",
-                    "Jalankan satu siklus SIMULASI paper trading OKX sekarang atas permintaan Telegram /analyze. Jangan membuat jadwal baru.",
-                    1,
-                )
+                prompt_lines[0] = "Jalankan satu siklus SIMULASI paper trading OKX sekarang atas permintaan /check pengguna. Jangan membuat jadwal baru."
+            else:
+                prompt_lines[0] = "Jalankan satu siklus pemindaian dan simulasi paper trading OKX untuk masa forward-test 7 hari."
+                for index, line in enumerate(prompt_lines):
+                    if line.startswith("5)"):
+                        prompt_lines[index] = "5) Ini siklus otomatis forward-test. Jangan memanggil telegram-report/send_report atau mengirim laporan scan/NO PAPER TRADE. Stage hanya paper signal yang lolos seluruh gate; pemantau terpisah mengirim alert TP/SL dan evaluasi akhir dikirim setelah 7 hari."
+                        break
+            prompt = "\n".join(prompt_lines)
             result = subprocess.run(
                 [
                     str(AGY), "-p", prompt,

@@ -35,6 +35,7 @@ for file in \
   telegram_report_mcp.py \
   run_analysis.py \
   run_paper_monitor_once.py \
+  run_paper_training_report.py \
   paper_cycle_prompt.txt \
   requirements.txt; do
   install -o root -g root -m 0644 "$PACKAGE_DIR/$file" "$APP_DIR/$file"
@@ -50,6 +51,8 @@ install -o root -g root -m 0644 "$PACKAGE_DIR/systemd/vibe-trading-cycle.service
 install -o root -g root -m 0644 "$PACKAGE_DIR/systemd/vibe-trading-cycle.timer" /etc/systemd/system/
 install -o root -g root -m 0644 "$PACKAGE_DIR/systemd/vibe-trading-paper-monitor.service" /etc/systemd/system/
 install -o root -g root -m 0644 "$PACKAGE_DIR/systemd/vibe-trading-paper-monitor.timer" /etc/systemd/system/
+install -o root -g root -m 0644 "$PACKAGE_DIR/systemd/vibe-trading-weekly-report.service" /etc/systemd/system/
+install -o root -g root -m 0644 "$PACKAGE_DIR/systemd/vibe-trading-weekly-report.timer" /etc/systemd/system/
 
 runuser -u vibetrading -- env HOME="$BOT_HOME" bash "$PACKAGE_DIR/antigravity-install.sh" --dir "$BOT_HOME/.local/bin"
 chown -R vibetrading:vibetrading "$BOT_HOME/.gemini" "$BOT_HOME/.local"

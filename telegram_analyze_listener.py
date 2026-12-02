@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private Telegram /analyze listener for the user's signal-only OKX workflow."""
+"""Private Telegram command listener for on-demand OKX paper analysis."""
 
 from __future__ import annotations
 
@@ -20,9 +20,6 @@ CONFIG = HOME / ".vibe-trading" / "telegram_report.json"
 STATE = HOME / ".vibe-trading" / "telegram_analyze_state.json"
 LOCK = HOME / ".vibe-trading" / "telegram_analyze.lock"
 RUN_ANALYSIS = Path(__file__).with_name("run_analysis.py")
-COOLDOWN_SECONDS = 600
-
-
 def read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -97,23 +94,12 @@ def main() -> None:
                     command = text.split(maxsplit=1)[0].lower() if text else ""
                     if bot_username and command.endswith("@" + bot_username):
                         command = command.rsplit("@", 1)[0]
-                    if command != "/analyze":
-                        continue
-
-                    now = int(time.time())
-                    remaining = COOLDOWN_SECONDS - (now - int(state.get("last_started", 0)))
-                    if remaining > 0:
-                        minutes = max(1, (remaining + 59) // 60)
-                        telegram_call(token, "sendMessage", {
-                            "chat_id": allowed_chat,
-                            "text": f"Analisis baru saja dimulai. Coba /analyze lagi dalam sekitar {minutes} menit.",
-                        })
+                    if command not in {"/check", "/analyze"}:
                         continue
                     telegram_call(token, "sendMessage", {
                         "chat_id": allowed_chat,
-                        "text": "Permintaan diterima. Analisis OKX sedang dimulai di VPS; hasilnya akan dikirim ke chat ini.",
+                        "text": "Permintaan /check diterima. Analisis OKX paper sedang dimulai di VPS; hasilnya akan dikirim ke chat ini.",
                     })
-                    state["last_started"] = now
                     write_state(state)
                     try:
                         start_analysis()

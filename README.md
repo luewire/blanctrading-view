@@ -8,18 +8,20 @@ An AI-assisted OKX market scanner that sends text analysis to a private Telegram
 
 - Scans selected OKX spot and linear USDT perpetual markets.
 - Builds analysis from market candles and available indicators across 4H, 1H, and 15m timeframes.
-- Sends scheduled reports every hour and accepts a private Telegram `/analyze` command.
-- Simulates entries, exits, and PnL locally; an independent timer refreshes simulated positions every minute.
-- Applies paper risk limits: 0.5% risk per signal, a 1% daily loss stop, at most one open/pending perpetual position, and a 20x maximum simulated leverage. Perpetual candidates are rejected when the approximate liquidation guard or stop buffer is unavailable or fails.
+- Runs analysis on an hourly schedule for a seven-day paper forward-test and on demand when you send `/check` (`/analyze` remains an alias).
+- Simulates entries, exits, and PnL locally; an independent timer refreshes simulated positions every minute and Telegram only alerts when a paper position reaches TP, SL, or its simulated liquidation guard.
+- A pending entry setup expires after six hours. Once paper-filled, the position remains monitored until its exit condition is reached.
+- Sends one Telegram scorecard after seven days with closed-trade count, win rate, realized PnL, expectancy, profit factor, drawdown, and a sample-size qualification. Hourly scan summaries are suppressed.
+- Uses Funding + Trading equity as virtually reallocatable paper capital; Earn is excluded. It does not move or redeem real assets. Each signal risks at most 0.5%, combined open stop risk is capped at 1% of paper capital, combined virtual margin cannot exceed paper capital, the daily loss stop is 1%, and simulated perpetual leverage is capped at 20x. Position count is determined by these risk and margin caps rather than a fixed count.
 
 The liquidation price is only an estimate. It excludes exchange-specific deductions, fees, funding, slippage, and price gaps; it is not an OKX liquidation oracle.
 
 ## Components
 
-- **Antigravity CLI** runs the scheduled or manually requested analysis.
+- **Antigravity CLI** analyzes each scheduled cycle and on-demand request; this is forward-testing a strategy, not training model weights.
 - **OKX public market data** provides candles, prices, and other supported market fields.
 - **Optional OKX read-only API key** supplies account balance and position context. The app does not need Trade, Transfer, or Withdraw permissions.
-- **Telegram bot** sends reports to one configured private chat and accepts `/analyze` only from that chat.
+- **Telegram bot** sends requested analysis and TP/SL alerts to one configured private chat; commands are accepted only from that chat.
 - **SQLite** stores the paper ledger locally on the server.
 
 ## Requirements
@@ -68,14 +70,16 @@ sudo chmod 600 /home/vibetrading/.vibe-trading/telegram_report.json /home/vibetr
 
 Authenticate Antigravity as the `vibetrading` account using its supported interactive login flow. Do not copy a browser callback URL, authorization code, or session token into this repository.
 
-Start the services after configuration:
+Start the services after configuration. The listener accepts `/check`, the paper monitor runs every minute, and analysis runs hourly for the seven-day evaluation. Scheduled scan summaries are suppressed; only TP/SL alerts and the final scorecard go to Telegram.
 
 ```bash
 sudo systemctl enable --now vibe-trading-analysis.service
-sudo systemctl enable --now vibe-trading-cycle.timer vibe-trading-paper-monitor.timer
+sudo -u vibetrading env HOME=/home/vibetrading /opt/vibe-trading/.venv/bin/python /opt/vibe-trading/run_paper_training_report.py --start
+sudo systemctl enable --now vibe-trading-cycle.timer vibe-trading-weekly-report.timer
+sudo systemctl enable --now vibe-trading-paper-monitor.timer
 ```
 
-Send `/analyze` to the configured private Telegram bot for an on-demand paper-analysis cycle. Scheduled analysis runs hourly; paper position monitoring runs every minute.
+Send `/check` to the configured private Telegram bot for an extra on-demand analysis. Each pending entry setup is valid for six hours. Paper positions are monitored every minute; the bot sends only TP/SL alerts and a seven-day scorecard during the forward-test. There is no guaranteed return target, no live order, and no model-weight training.
 
 ## Risk and security
 

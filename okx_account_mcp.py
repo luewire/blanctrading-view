@@ -256,7 +256,7 @@ def get_okx_account_context() -> str:
             "trading_account": _balance_context(),
         },
         "open_swap_positions": _positions_context(),
-        "privacy": "The user authorized showing account-wide total equity including Funding, Trading, and Earn, plus nominal per-trade risk in the configured private Telegram chat. Use account-wide total equity to set the 0.5% risk budget; use trading_account.available_equity_usd only to cap deployable position size. Funding and Earn are not assumed to be immediately deployable. Do not copy token-level asset breakdowns, position sizes, PnL, or liquidation prices into Telegram.",
+        "privacy": "The user authorized showing account-wide total equity including Funding, Trading, and Earn, plus nominal per-trade risk in the configured private Telegram chat. Paper capital is Funding plus Trading only; exclude Earn from paper sizing. Funding and Trading may be virtually reallocated in simulation only; this does not transfer real assets or make locked funds available. Use that paper-capital sum for 0.5% per-signal risk and 1% aggregate open-risk ceiling. Do not copy token-level asset breakdowns, live position sizes, PnL, or liquidation prices into Telegram.",
     }
     return json.dumps(context, ensure_ascii=False)
 

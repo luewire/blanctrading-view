@@ -22,6 +22,7 @@ from paper_risk import estimate_isolated_liquidation_price, stop_precedes_liquid
 MAX_RISK_FRACTION = Decimal("0.005")
 DAILY_STOP_FRACTION = Decimal("0.01")
 PAPER_MAX_LEVERAGE = Decimal("20")
+MAX_AGGREGATE_OPEN_RISK_FRACTION = Decimal("0.01")
 LIQUIDATION_STOP_BUFFER = Decimal("0.01")
 PENDING_LIFETIME = timedelta(hours=6)
 JAKARTA = ZoneInfo("Asia/Jakarta")
@@ -109,6 +110,32 @@ def _daily_pnl(db: sqlite3.Connection, day_row: sqlite3.Row) -> Decimal:
     return pnl
 
 
+def _reserved_open_risk(db: sqlite3.Connection) -> Decimal:
+    """Conservatively sum remaining stop risk across pending and open paper positions."""
+    total = Decimal("0")
+    rows = db.execute("SELECT * FROM paper_trades WHERE status IN ('PENDING','OPEN')")
+    for trade in rows:
+        stop = Decimal(trade["stop_price"])
+        if trade["status"] == "PENDING":
+            # Reserve against the entry-zone edge that is furthest from the stop.
+            reference = Decimal(trade["entry_high"] if trade["side"] == "LONG" else trade["entry_low"])
+        else:
+            reference = Decimal(trade["entry_price"] or trade["last_price"])
+        distance = abs(reference - stop)
+        total += Decimal(trade["size"]) * Decimal(trade["unit_multiplier"]) * distance
+    return total
+
+
+def _reserved_margin(db: sqlite3.Connection) -> Decimal:
+    """Virtual capital tied up by existing paper positions and orders."""
+    total = Decimal("0")
+    rows = db.execute("SELECT notional_usd,simulated_leverage FROM paper_trades WHERE status IN ('PENDING','OPEN')")
+    for trade in rows:
+        leverage = Decimal(trade["simulated_leverage"] or "1")
+        total += Decimal(trade["notional_usd"]) / leverage
+    return total
+
+
 def _candidate_size(
     inst_id: str, side: str, entry: Decimal, stop: Decimal,
     equity: Decimal, available: Decimal,
@@ -123,12 +150,16 @@ def _candidate_size(
     return result
 
 
-def _account_equity() -> tuple[Decimal, Decimal]:
-    """Use the existing read-only account connection; never accept model-invented equity."""
+def _account_equity() -> tuple[Decimal, Decimal, Decimal]:
+    """Use Funding+Trading as paper capital; exclude Earn and never invent balances."""
     context = json.loads(get_okx_account_context())
-    equity = _decimal(context["equity"]["portfolio"]["total_equity_usd"], "portfolio equity")
+    portfolio = context["equity"]["portfolio"]
+    funding = _decimal(portfolio["funding_equity_usd"], "Funding equity")
+    trading = _decimal(portfolio["trading_equity_usd"], "Trading equity")
+    earn = _decimal(portfolio["earn_equity_usd"], "Earn equity")
+    equity = funding + trading
     available = _decimal(context["equity"]["trading_account"]["available_equity_usd"], "available Trading equity")
-    return equity, available
+    return equity, available, earn
 
 
 def _perp_liquidation_price(inst_id: str, side: str, entry: Decimal, size: Decimal) -> Decimal:
@@ -199,10 +230,13 @@ def stage_paper_signal(
         raise ValueError("No paper trade staged: the 15m trigger is not confirmed.")
     low, high = _decimal(entry_low, "entry_low"), _decimal(entry_high, "entry_high")
     stop, target = _decimal(stop_price, "stop_price"), _decimal(target_price, "target_price")
-    equity, available = _account_equity()
+    equity, _actual_available, _excluded_earn = _account_equity()
+    # Paper-only virtual reallocation: eligible Funding+Trading equity is treated as
+    # deployable across buckets. Earn is excluded; no exchange transfer is requested.
+    virtual_available = equity
     mark = _fresh_price(inst_id)
-    if min(low, high, stop, target, equity, available, mark) <= 0 or low > high:
-        raise ValueError("Prices, equity, and available Trading equity must be positive; entry zone must be ordered.")
+    if min(low, high, stop, target, equity, virtual_available, mark) <= 0 or low > high:
+        raise ValueError("Prices and total portfolio equity must be positive; entry zone must be ordered.")
     entry = (low + high) / 2
     if side == "LONG" and not (stop < low <= high < target):
         raise ValueError("LONG requires stop below entry zone and target above it.")
@@ -213,22 +247,27 @@ def stage_paper_signal(
     if reward_distance / risk_distance < Decimal("1.5"):
         raise ValueError("Paper signal rejected: TP1 reward/risk is below 1:1.5.")
 
-    sizing = _candidate_size(inst_id, side, entry, stop, equity, available)
+    sizing = _candidate_size(inst_id, side, entry, stop, equity, virtual_available)
     size = _decimal(sizing["maximum_size"], "maximum_size")
     notional = _decimal(sizing["estimated_notional_usd"], "estimated_notional_usd")
+    zone_notional = notional * high / entry
     risk_cap = equity * MAX_RISK_FRACTION
     planned_loss = _decimal(sizing["planned_price_loss_at_stop_usd"], "planned_price_loss_at_stop_usd")
     unit_multiplier = planned_loss / (size * risk_distance)
+    worst_entry = high if side == "LONG" else low
+    worst_stop_loss = size * unit_multiplier * abs(worst_entry - stop)
     if planned_loss > risk_cap * Decimal("0.8") or size <= 0:
         raise ValueError("Paper signal rejected: planned loss exceeds the 0.5% risk policy.")
+    if worst_stop_loss > risk_cap * Decimal("0.8"):
+        raise ValueError("Paper signal rejected: worst-case entry-zone stop loss exceeds 0.4% equity reserve policy.")
     simulated_leverage = PAPER_MAX_LEVERAGE if market_type == "PERP" else Decimal("1")
     liquidation_price = None
     if market_type == "PERP":
-        if notional > available * PAPER_MAX_LEVERAGE:
-            raise ValueError("Paper signal rejected: notional exceeds the 20x isolated cap.")
-        liquidation_price = _perp_liquidation_price(inst_id, side, entry, size)
+        if zone_notional > virtual_available * PAPER_MAX_LEVERAGE:
+            raise ValueError("Paper signal rejected: notional exceeds the 20x isolated cap on virtual portfolio equity.")
+        liquidation_price = _perp_liquidation_price(inst_id, side, worst_entry, size)
         if not stop_precedes_liquidation(
-            side, stop, liquidation_price, entry, LIQUIDATION_STOP_BUFFER,
+            side, stop, liquidation_price, worst_entry, LIQUIDATION_STOP_BUFFER,
         ):
             raise ValueError("Paper signal rejected: stop is not at least 1% of entry ahead of the estimated liquidation price.")
 
@@ -244,24 +283,33 @@ def stage_paper_signal(
             daily_limit = Decimal(daily["equity_usd"]) * DAILY_STOP_FRACTION
             if daily_pnl <= -daily_limit:
                 raise ValueError("Paper daily stop reached; no new signal staged.")
-            if market_type == "PERP":
-                reserved = db.execute(
-                    "SELECT 1 FROM paper_trades WHERE market_type='PERP' AND status IN ('PENDING','OPEN') LIMIT 1"
-                ).fetchone()
-                if reserved:
-                    raise ValueError("Only one pending/open paper perpetual position is allowed.")
             if db.execute(
                 "SELECT 1 FROM paper_trades WHERE inst_id=? AND status IN ('PENDING','OPEN') LIMIT 1",
                 (inst_id,),
             ).fetchone():
                 raise ValueError("This instrument already has a pending/open paper trade.")
+            open_risk = _reserved_open_risk(db)
+            max_open_risk = min(
+                equity * MAX_AGGREGATE_OPEN_RISK_FRACTION,
+                max(Decimal("0"), daily_limit + min(daily_pnl, Decimal("0"))),
+            )
+            if open_risk + worst_stop_loss > max_open_risk:
+                raise ValueError(
+                    "Paper signal rejected: combined stop risk across open/pending positions would exceed the 1% portfolio risk budget."
+                )
+            reserved_margin = _reserved_margin(db)
+            new_margin = zone_notional / simulated_leverage
+            if reserved_margin + new_margin > virtual_available:
+                raise ValueError(
+                    "Paper signal rejected: combined virtual margin for open/pending positions exceeds total account equity."
+                )
             db.execute("""INSERT INTO paper_trades(
                 id,inst_id,market_type,side,entry_low,entry_high,stop_price,target_price,
                 size,unit_multiplier,notional_usd,risk_cap_usd,status,mark_at_stage,
                 last_price,expires_at,reason,simulated_leverage,liquidation_price
             ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
                 signal_id, inst_id, market_type, side, str(low), str(high), str(stop), str(target),
-                str(size), str(unit_multiplier), str(notional), str(risk_cap), "PENDING",
+                str(size), str(unit_multiplier), str(zone_notional), str(risk_cap), "PENDING",
                 str(mark), str(mark), (now + PENDING_LIFETIME).isoformat(), str(reason)[:500],
                 str(simulated_leverage), str(liquidation_price) if liquidation_price is not None else None,
             ))
@@ -275,10 +323,12 @@ def stage_paper_signal(
         "paper_only": True, "status": "PENDING", "signal_id": signal_id,
         "instrument": inst_id, "market_type": market_type, "side": side,
         "entry_zone": [str(low), str(high)], "stop": str(stop), "target": str(target),
-        "maximum_size": str(size), "estimated_notional_usd": str(notional),
+        "maximum_size": str(size), "estimated_notional_usd": str(zone_notional),
         "simulated_leverage": str(simulated_leverage),
         "estimated_liquidation_price": str(liquidation_price) if liquidation_price is not None else None,
-        "planned_price_loss_usd": str(planned_loss), "risk_cap_usd": str(risk_cap),
+        "planned_price_loss_usd": str(worst_stop_loss), "risk_cap_usd": str(risk_cap),
+        "virtual_reallocation": True, "virtual_capital_usd": str(virtual_available),
+        "actual_exchange_funds_moved": False,
         "daily_stop_usd": str(daily_limit), "expires_at_utc": (now + PENDING_LIFETIME).isoformat(),
         "note": "No OKX order was sent. Pending entry fills only after an observed mark enters the zone.",
     })
@@ -354,6 +404,8 @@ def observe_paper_market(inst_id: str) -> str:
                         closed_at=?,pnl_usd=?,daily_pnl_usd=?,reason=? WHERE id=?""",
                         (str(price), str(exit_price), now.isoformat(), str(total_pnl), str(daily_leg), exit_reason, trade["id"]))
                     events.append({"signal_id": trade["id"], "event": "PAPER_CLOSED", "reason": exit_reason,
+                                   "instrument": trade["inst_id"], "side": side,
+                                   "entry_price": trade["entry_price"],
                                    "observed_price": str(price), "exit_price": str(exit_price),
                                    "estimated_liquidation_price": str(liq_price) if liq_price is not None else None,
                                    "pnl_usd": str(total_pnl), "daily_pnl_usd": str(daily_leg)})
@@ -372,7 +424,7 @@ def observe_paper_market(inst_id: str) -> str:
 @mcp.tool()
 def get_paper_trader_status() -> str:
     """Show paper-only state and daily loss gate using the existing read-only account."""
-    equity, _available = _account_equity()
+    equity, actual_available, excluded_earn = _account_equity()
     with _lock_context() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         db = _db()
@@ -386,11 +438,20 @@ def get_paper_trader_status() -> str:
             )]
             pnl = _daily_pnl(db, daily)
             loss_limit = Decimal(daily["equity_usd"]) * DAILY_STOP_FRACTION
+            open_risk = _reserved_open_risk(db)
+            virtual_margin = _reserved_margin(db)
             return _json({
                 "paper_only": True, "local_date_wib": daily["local_date"],
                 "daily_start_equity_usd": daily["equity_usd"], "daily_pnl_usd": str(pnl),
                 "daily_loss_limit_usd": str(loss_limit), "new_entries_allowed": pnl > -loss_limit,
-                "max_perp_positions": 1, "per_signal_risk_fraction": str(MAX_RISK_FRACTION),
+                "paper_capital_funding_plus_trading_usd": str(equity),
+                "excluded_earn_equity_usd": str(excluded_earn),
+                "actual_trading_available_usd_read_only": str(actual_available),
+                "virtual_reallocation": True, "actual_exchange_funds_moved": False,
+                "open_pending_stop_risk_usd": str(open_risk),
+                "aggregate_open_risk_cap_usd": str(equity * MAX_AGGREGATE_OPEN_RISK_FRACTION),
+                "virtual_margin_reserved_usd": str(virtual_margin),
+                "per_signal_risk_fraction": str(MAX_RISK_FRACTION),
                 "open_or_pending": trades,
             })
         finally:

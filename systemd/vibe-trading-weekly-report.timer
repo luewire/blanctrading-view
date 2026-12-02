@@ -1,0 +1,10 @@
+[Unit]
+Description=Wait one week before the paper strategy evaluation
+
+[Timer]
+OnActiveSec=7d
+AccuracySec=1min
+Unit=vibe-trading-weekly-report.service
+
+[Install]
+WantedBy=timers.target
