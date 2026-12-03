@@ -1,0 +1,29 @@
+{
+  "mcpServers": {
+    "okx-market-signal": {
+      "command": "/opt/vibe-trading/bin/blanc-trading",
+      "args": ["mcp-market"],
+      "enabledTools": ["scan_okx_market", "calculate_okx_signal_size"]
+    },
+    "okx-readonly-account": {
+      "command": "/opt/vibe-trading/bin/blanc-trading",
+      "args": ["mcp-account"],
+      "enabledTools": ["get_okx_account_context"]
+    },
+    "okx-auto-trader-paper": {
+      "command": "/opt/vibe-trading/bin/blanc-trading",
+      "args": ["mcp-paper"],
+      "enabledTools": [
+        "stage_paper_signal",
+        "observe_paper_market",
+        "get_paper_trader_status",
+        "monitor_paper_trades"
+      ]
+    },
+    "telegram-report": {
+      "command": "/opt/vibe-trading/bin/blanc-trading",
+      "args": ["mcp-telegram"],
+      "enabledTools": ["send_report"]
+    }
+  }
+}

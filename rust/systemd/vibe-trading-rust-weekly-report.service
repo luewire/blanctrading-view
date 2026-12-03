@@ -1,5 +1,5 @@
 [Unit]
-Description=Refresh open OKX paper-trade marks
+Description=Send the Rust paper forward-test scorecard after seven days
 After=network-online.target
 Wants=network-online.target
 
@@ -9,7 +9,7 @@ User=vibetrading
 Group=vibetrading
 WorkingDirectory=/opt/vibe-trading
 Environment=HOME=/home/vibetrading
-ExecStart=/opt/vibe-trading/.venv/bin/python /opt/vibe-trading/run_paper_monitor_once.py
+ExecStart=/opt/vibe-trading/bin/blanc-trading paper-training --report
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
@@ -21,4 +21,6 @@ ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 MemoryMax=256M
+TimeoutStartSec=30s

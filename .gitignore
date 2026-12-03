@@ -4,18 +4,16 @@
 !.env.example
 telegram_report.json
 okx_readonly.json
-configure_vps_credentials.py
-transfer_vps_credentials.py
+okx_demo_trade.json
 
-# Local runtime state and Python artifacts
-.venv/
-__pycache__/
-*.py[cod]
+# Local runtime state and build artifacts
+rust/target/
 *.sqlite
 *.sqlite3
 *.db
 *.db-*
 *.lock
+!rust/Cargo.lock
 
 # Local auth/session material
 .gemini/

@@ -1,18 +1,18 @@
 {
   "mcpServers": {
     "okx-market-signal": {
-      "command": "/opt/vibe-trading/.venv/bin/python",
-      "args": ["/opt/vibe-trading/okx_signal_mcp.py"],
+      "command": "/opt/vibe-trading/bin/blanc-trading",
+      "args": ["mcp-market"],
       "enabledTools": ["scan_okx_market", "calculate_okx_signal_size"]
     },
     "okx-readonly-account": {
-      "command": "/opt/vibe-trading/.venv/bin/python",
-      "args": ["/opt/vibe-trading/okx_account_mcp.py"],
+      "command": "/opt/vibe-trading/bin/blanc-trading",
+      "args": ["mcp-account"],
       "enabledTools": ["get_okx_account_context"]
     },
     "okx-auto-trader-paper": {
-      "command": "/opt/vibe-trading/.venv/bin/python",
-      "args": ["/opt/vibe-trading/auto_trader_paper_mcp.py"],
+      "command": "/opt/vibe-trading/bin/blanc-trading",
+      "args": ["mcp-paper"],
       "enabledTools": [
         "stage_paper_signal",
         "observe_paper_market",
@@ -21,8 +21,8 @@
       ]
     },
     "telegram-report": {
-      "command": "/opt/vibe-trading/.venv/bin/python",
-      "args": ["/opt/vibe-trading/telegram_report_mcp.py"],
+      "command": "/opt/vibe-trading/bin/blanc-trading",
+      "args": ["mcp-telegram"],
       "enabledTools": ["send_report"]
     }
   }
