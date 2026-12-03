@@ -51,6 +51,17 @@ install -d -o vibetrading -g vibetrading -m 0700 "$STATE_DIR" "$MCP_DIR"
 install -d -o vibetrading -g vibetrading -m 0700 "$BOT_HOME/.gemini" "$BOT_HOME/.gemini/config" "$BOT_HOME/.gemini/antigravity-cli" "$BOT_HOME/.local/bin"
 chmod 0750 "$BOT_HOME"
 
+# Move only explicitly named owner-only credentials from the retired service
+# account; no credential bytes are printed or copied into the release tree.
+legacy_state=/home/vibeadmin/.vibe-trading
+for file in telegram_report.json okx_readonly.json; do
+  if [[ ! -f "$STATE_DIR/$file" && -f "$legacy_state/$file" ]]; then
+    legacy_meta=$(stat -c '%U:%a' "$legacy_state/$file")
+    [[ "$legacy_meta" == "vibeadmin:600" ]] || { echo "Legacy credential permissions are not owner-only: $file" >&2; exit 1; }
+    install -o vibetrading -g vibetrading -m 0600 "$legacy_state/$file" "$STATE_DIR/$file"
+  fi
+done
+
 echo "Building the locked Rust release with one compiler job..."
 CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --release --locked --manifest-path "$SRC_DIR/rust/Cargo.toml"
 install -o root -g root -m 0755 "$SRC_DIR/rust/target/release/blanc-trading" "$APP_DIR/bin/blanc-trading"
