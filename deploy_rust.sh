@@ -60,10 +60,15 @@ if [[ -e "$legacy_state" ]]; then
   [[ "$legacy_dir_meta" == "vibeadmin:700" ]] || { echo "Legacy credential directory must be vibeadmin-owned with mode 700." >&2; exit 1; }
 fi
 for file in telegram_report.json okx_readonly.json; do
-  if [[ ! -e "$STATE_DIR/$file" && -e "$legacy_state/$file" ]]; then
+  if [[ ( ! -e "$STATE_DIR/$file" || ! -s "$STATE_DIR/$file" ) && -e "$legacy_state/$file" ]]; then
     [[ -f "$legacy_state/$file" && ! -L "$legacy_state/$file" ]] || { echo "Legacy credential must be a regular file: $file" >&2; exit 1; }
     legacy_meta=$(stat -c '%U:%a' "$legacy_state/$file")
     [[ "$legacy_meta" == "vibeadmin:600" ]] || { echo "Legacy credential permissions are not owner-only: $file" >&2; exit 1; }
+    if [[ -e "$STATE_DIR/$file" ]]; then
+      [[ -f "$STATE_DIR/$file" && ! -L "$STATE_DIR/$file" ]] || { echo "Incomplete credential target is not a regular file: $file" >&2; exit 1; }
+      target_meta=$(stat -c '%U:%a' "$STATE_DIR/$file")
+      [[ "$target_meta" == "vibetrading:600" ]] || { echo "Incomplete credential target has unsafe ownership or permissions: $file" >&2; exit 1; }
+    fi
     install -o vibetrading -g vibetrading -m 0600 "$legacy_state/$file" "$STATE_DIR/$file"
   fi
 done
@@ -129,7 +134,9 @@ runuser -u vibetrading -- env HOME="$BOT_HOME" PATH="$BOT_HOME/.local/bin:/usr/l
 
 status_file=$(mktemp /run/blanc-paper-status.XXXXXX)
 chmod 0600 "$status_file"
-if ! runuser -u vibetrading -- env HOME="$BOT_HOME" PATH="$BOT_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" "$APP_DIR/bin/blanc-trading" paper-status >"$status_file" 2>/dev/null; then
+if ! runuser -u vibetrading -- env HOME="$BOT_HOME" PATH="$BOT_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" "$APP_DIR/bin/blanc-trading" paper-status >"$status_file" 2>&1; then
+  echo "Read-only account preflight failed:" >&2
+  sed -n '1,8p' "$status_file" >&2
   rm -f "$status_file"
   echo "Rust binary installed, but the read-only account status check failed. Previous services will be restored." >&2
   exit 1
