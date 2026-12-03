@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Rust paper analysis every 15 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+AccuracySec=30s
+Unit=vibe-trading-rust-analysis.service
+
+[Install]
+WantedBy=timers.target

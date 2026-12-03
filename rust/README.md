@@ -1,0 +1,59 @@
+# Rust application
+
+The crate contains the bot runtime, OKX market/account clients, Telegram listener and reporting, the legacy local paper simulator, and a separate deterministic OKX Demo forward trader. Secrets and runtime data stay outside the repository under owner-only permissions.
+
+## OKX Demo forward-test
+
+The new strategy is **Demo-only**. Signed private requests use the fixed OKX API host and always include `x-simulated-trading: 1`; there is no production trading route in this module. Create a dedicated API key from OKX Demo Trading with Read and Trade permissions. Do not reuse the old read-only/live key. The `demo-configure` command prompts for key, secret, and passphrase without echoing them, then stores them at `~/.vibe-trading/okx_demo_trade.json` with mode `0600`.
+
+The bot reads Trading-account equity from the Demo account; it does not move money and has no transfer/withdraw code. It uses cross margin in one-way/net mode, caps configured leverage at 10x, targets 2% equity risk per trade (hard ceiling 2.5%), limits exposure to two positions and 4% aggregate stop risk, and blocks new entries after a 6% UTC-day equity loss. Each order is a bounded FOK limit (max 0.10% from the current best quote) with attached exchange TP/SL. If a fill or its protection cannot be verified, the bot blocks entries and requests a reduce-only close.
+
+Watchlist is fixed to SOL, XRP, DOGE, SUI, LINK and AVAX USDT linear perpetuals. Entry is deterministic: confirmed 4H EMA50/EMA200 trend with ADX14 above 25, then a confirmed 1H EMA20 pullback and directional candle. The stop distance is `max(1.5 × ATR14(1H), 1.5% of entry)`; full TP is 2R. Contract sizes are calculated from live `ctVal`, `lotSz`, `minSz`, tick size, fees and funding, then rounded down to the exchange lot.
+
+Every close is reconciled from OKX position history and recorded in `~/.vibe-trading/demo-trading/forward_test.sqlite3`; the private CSV scorecard is `forward_test.csv`. It contains realized net PnL, R, running win rate, profit factor, and drawdown based on the closed-trade PnL curve. Avoid manual Demo trades/deposits during the evaluation so those metrics remain attributable to the bot. A minimum of 150 closed Demo trades is required before any separate live-readiness review; reaching 150 does not switch the bot to Live.
+
+The one-minute Demo timer is installed with the systemd units but is **not enabled by deployment**. It stays off until the Demo key is configured and a human enables it. Enabling the timer starts placing simulated orders on the OKX Demo account.
+
+```sh
+/opt/vibe-trading/bin/blanc-trading demo-configure
+/opt/vibe-trading/bin/blanc-trading demo-status
+/opt/vibe-trading/bin/blanc-trading demo-check
+sudo systemctl enable --now vibe-trading-rust-demo-cycle.timer
+```
+
+The Telegram listener responds to `/check` and `/analyze` with a deterministic, read-only market report. `demo-check --notify` sends the same report, while `demo-cycle` is the only command that can submit Demo orders. `demo-scorecard` sends the scorecard to the configured private chat.
+
+For API behavior, see the [official OKX API v5 documentation](https://www.okx.com/docs-v5/en/), especially Demo Trading headers, contract metadata, order placement with attached TP/SL, and positions history.
+
+## Legacy local paper simulator
+
+The existing AGGRESSIVE local paper profile remains separate; it never sends orders to OKX. It uses `~/.vibe-trading/auto-trader-paper/paper_aggressive_rust.sqlite3`. It is not used as the result ledger for the Demo forward-test.
+
+## Paper strategy
+
+The selected paper profile is AGGRESSIVE: up to 1% risk per signal, 3% aggregate open stop risk, 3% daily stop, and 50x as a maximum simulated perpetual leverage ceiling. Risk and exchange position tiers reduce the actual simulated size and leverage. Spot is long-only. A pending entry expires after six hours. The simulator books a 50% partial exit at 1R, moves the remaining stop to break-even, and trails at 1.5 ATR where fresh candle data is available. Multiple paper positions are allowed only under aggregate risk and virtual margin caps.
+
+Starting capital uses Funding plus Trading equity; Earn is excluded. Virtual reallocation changes only the Rust simulation. It never moves exchange assets.
+
+## Build and install
+
+Run `sudo bash setup_vps.sh` for a new Ubuntu VPS. For a VPS with the previous bot already installed, run `sudo bash deploy_rust.sh`. Both scripts build the locked release natively on the VPS with one compiler job. The migration script archives existing SQLite ledgers before it disables the old services. It starts a new seven-day Rust paper evaluation and removes the old bot scripts and virtual environment only after the Rust service and read-only account check succeed.
+
+The migration script is a separate system-wide cutover and removes the old Python runtime after its checks. Do not run it merely to enable the Demo trader. The Demo systemd timer is deliberately omitted from the script's enabled services.
+
+## Commands
+
+- `blanc-trading mcp-market|mcp-account|mcp-paper|mcp-telegram` — start an MCP stdio server.
+- `blanc-trading telegram-listener` — poll the configured private Telegram chat for `/check` and `/analyze`.
+- `blanc-trading analysis --manual|--scheduled` — run one AI analysis cycle.
+- `blanc-trading paper-status` — display paper risk and position status.
+- `blanc-trading paper-monitor-once` — refresh open paper positions and send close alerts.
+- `blanc-trading paper-training --start|--report` — manage the seven-day forward-test.
+- `blanc-trading paper-backup` — integrity-check, rotate, and send a private ledger backup.
+- `blanc-trading demo-configure` — securely save a dedicated OKX Demo API key.
+- `blanc-trading demo-check [--notify]` — read-only deterministic market analysis.
+- `blanc-trading demo-cycle` — one Demo-only scan and possible simulated order cycle.
+- `blanc-trading demo-status` — show Demo configuration and trade counts without secrets.
+- `blanc-trading demo-scorecard` — send the OKX Demo forward-test CSV.
+
+The systemd unit files live in `systemd/`. Analysis runs every 15 minutes, position monitoring every minute, backups daily, and the scorecard is sent when the seven-day period ends. Manual Telegram requests reply with the current-cycle analysis; scheduled scans remain quiet unless a paper trade closes.

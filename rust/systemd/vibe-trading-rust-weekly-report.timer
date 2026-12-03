@@ -1,0 +1,11 @@
+[Unit]
+Description=Check hourly whether the Rust paper evaluation is due
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+AccuracySec=1min
+Unit=vibe-trading-rust-weekly-report.service
+
+[Install]
+WantedBy=timers.target

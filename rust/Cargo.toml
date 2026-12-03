@@ -1,0 +1,25 @@
+[package]
+name = "blanc-trading"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", features = ["clock", "serde"] }
+chrono-tz = "0.10"
+base64 = "0.23"
+fs2 = "0.4"
+hmac = "0.13"
+libc = "0.2"
+rust_decimal = { version = "1", features = ["serde"] }
+rusqlite = { version = "0.38", features = ["bundled"] }
+rmcp = { version = "3", default-features = false, features = ["macros", "server", "transport-io"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "query", "multipart", "rustls", "webpki-roots"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+uuid = { version = "1", features = ["v4"] }
+

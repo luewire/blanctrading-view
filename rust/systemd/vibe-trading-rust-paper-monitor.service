@@ -1,5 +1,5 @@
 [Unit]
-Description=Hourly OKX paper-analysis cycle
+Description=Refresh Rust OKX paper positions and send close alerts
 After=network-online.target
 Wants=network-online.target
 
@@ -9,18 +9,18 @@ User=vibetrading
 Group=vibetrading
 WorkingDirectory=/opt/vibe-trading
 Environment=HOME=/home/vibetrading
-Environment=PATH=/home/vibetrading/.local/bin:/opt/vibe-trading/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
-ExecStart=/opt/vibe-trading/.venv/bin/python /opt/vibe-trading/run_analysis.py --scheduled
-TimeoutStartSec=15min
+ExecStart=/opt/vibe-trading/bin/blanc-trading paper-monitor-once
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/home/vibetrading/.vibe-trading /home/vibetrading/.gemini
+ReadWritePaths=/home/vibetrading/.vibe-trading
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictRealtime=yes
-MemoryMax=1300M
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=256M
+TimeoutStartSec=50s

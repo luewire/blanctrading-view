@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up Rust paper ledger daily at 03:00 WIB
+
+[Timer]
+OnCalendar=*-*-* 20:00:00 UTC
+Persistent=true
+AccuracySec=1min
+Unit=vibe-trading-rust-backup.service
+
+[Install]
+WantedBy=timers.target
