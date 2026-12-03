@@ -159,20 +159,26 @@ pub fn get_json(
     let mut last_error = "network connection";
     for client in clients {
         match client.get(url.clone()).headers(headers.clone()).send() {
-            Ok(response) if response.status().is_success() => {
-                let body: Value = response.json().map_err(|_| OkxError::InvalidResponse)?;
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let body: Value = response.json().map_err(|_| {
+                    if (200..300).contains(&status) {
+                        OkxError::InvalidResponse
+                    } else {
+                        OkxError::ApiHttp(status)
+                    }
+                })?;
                 if body.get("code").and_then(Value::as_str) != Some("0") {
                     let code = body
                         .get("code")
                         .and_then(Value::as_str)
                         .unwrap_or("unknown")
                         .to_owned();
-                    let message = body
-                        .get("msg")
-                        .and_then(Value::as_str)
-                        .map(sanitize_api_message)
-                        .unwrap_or_else(|| "no message".into());
+                    let message = safe_api_message(&code).to_owned();
                     return Err(OkxError::ApiRejected { code, message });
+                }
+                if !(200..300).contains(&status) {
+                    return Err(OkxError::ApiHttp(status));
                 }
                 return body
                     .get("data")
@@ -180,7 +186,6 @@ pub fn get_json(
                     .cloned()
                     .ok_or(OkxError::InvalidResponse);
             }
-            Ok(response) => return Err(OkxError::ApiHttp(response.status().as_u16())),
             Err(error) => {
                 last_error = if error.is_timeout() {
                     "timeout"
@@ -195,12 +200,19 @@ pub fn get_json(
     Err(OkxError::Connection(last_error))
 }
 
-fn sanitize_api_message(message: &str) -> String {
-    message
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || " ._-/():".contains(*c))
-        .take(120)
-        .collect()
+fn safe_api_message(code: &str) -> &'static str {
+    match code {
+        "50101" => "API key environment mismatch",
+        "50102" => "request timestamp expired",
+        "50105" => "API passphrase rejected",
+        "50110" => "API key IP whitelist rejected",
+        "50111" | "50119" => "API key rejected",
+        "50112" => "request timestamp invalid",
+        "50113" => "request signature rejected",
+        "50114" => "API authorization rejected",
+        "50120" => "API key lacks permission",
+        _ => "request rejected",
+    }
 }
 
 fn http_clients() -> &'static [reqwest::blocking::Client] {
