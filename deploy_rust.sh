@@ -54,8 +54,14 @@ chmod 0750 "$BOT_HOME"
 # Move only explicitly named owner-only credentials from the retired service
 # account; no credential bytes are printed or copied into the release tree.
 legacy_state=/home/vibeadmin/.vibe-trading
+if [[ -e "$legacy_state" ]]; then
+  [[ -d "$legacy_state" && ! -L "$legacy_state" ]] || { echo "Legacy credential directory is not a real directory." >&2; exit 1; }
+  legacy_dir_meta=$(stat -c '%U:%a' "$legacy_state")
+  [[ "$legacy_dir_meta" == "vibeadmin:700" ]] || { echo "Legacy credential directory must be vibeadmin-owned with mode 700." >&2; exit 1; }
+fi
 for file in telegram_report.json okx_readonly.json; do
-  if [[ ! -f "$STATE_DIR/$file" && -f "$legacy_state/$file" ]]; then
+  if [[ ! -e "$STATE_DIR/$file" && -e "$legacy_state/$file" ]]; then
+    [[ -f "$legacy_state/$file" && ! -L "$legacy_state/$file" ]] || { echo "Legacy credential must be a regular file: $file" >&2; exit 1; }
     legacy_meta=$(stat -c '%U:%a' "$legacy_state/$file")
     [[ "$legacy_meta" == "vibeadmin:600" ]] || { echo "Legacy credential permissions are not owner-only: $file" >&2; exit 1; }
     install -o vibetrading -g vibetrading -m 0600 "$legacy_state/$file" "$STATE_DIR/$file"
