@@ -37,7 +37,10 @@ async fn main() -> ExitCode {
                     println!("{}", value);
                     ExitCode::SUCCESS
                 }
-                Err(_) => ExitCode::FAILURE,
+                Err(error) => {
+                    eprintln!("Paper status unavailable: {error}");
+                    ExitCode::FAILURE
+                }
             };
         }
         Some("paper-monitor-once") => {

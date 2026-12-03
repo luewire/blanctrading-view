@@ -130,7 +130,6 @@ done < <(find "$STATE_DIR" -type d \( -name 'pre-rust-ledgers-*' -o -name 'backu
 install -o vibetrading -g vibetrading -m 0600 "$SRC_DIR/rust/mcp_config.sample.json" "$MCP_DIR/mcp_config.json"
 timedatectl set-timezone Asia/Jakarta || true
 systemctl daemon-reload
-runuser -u vibetrading -- env HOME="$BOT_HOME" PATH="$BOT_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" "$APP_DIR/bin/blanc-trading" paper-training --start
 
 status_file=$(mktemp /run/blanc-paper-status.XXXXXX)
 chmod 0600 "$status_file"
@@ -142,6 +141,9 @@ if ! runuser -u vibetrading -- env HOME="$BOT_HOME" PATH="$BOT_HOME/.local/bin:/
   exit 1
 fi
 rm -f "$status_file"
+
+# Start the new Rust forward-test only after the read-only account preflight.
+runuser -u vibetrading -- env HOME="$BOT_HOME" PATH="$BOT_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" "$APP_DIR/bin/blanc-trading" paper-training --start
 
 systemctl enable --now vibe-trading-rust-telegram.service
 systemctl enable --now vibe-trading-rust-analysis.timer vibe-trading-rust-paper-monitor.timer
