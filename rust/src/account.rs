@@ -94,7 +94,7 @@ fn signed_get(path: &str, params: &[(&str, &str)]) -> Result<Vec<Value>, String>
         );
     }
     get_json(path, params, headers)
-        .map_err(|_| "OKX rejected or could not serve a read-only account request.".into())
+        .map_err(|error| format!("OKX read-only account request failed: {error}"))
 }
 
 fn amount(value: &Value) -> Option<Decimal> {

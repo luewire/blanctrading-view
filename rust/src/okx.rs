@@ -23,10 +23,12 @@ const FALLBACK_IPS: [&str; 3] = ["104.26.4.165", "104.26.5.165", "172.67.71.221"
 pub enum OkxError {
     #[error("invalid OKX public endpoint")]
     InvalidEndpoint,
-    #[error("OKX did not return a successful response")]
-    ApiResponse,
-    #[error("OKX connection failed")]
-    Connection,
+    #[error("OKX returned HTTP status {0}")]
+    ApiHttp(u16),
+    #[error("OKX API error {code}: {message}")]
+    ApiRejected { code: String, message: String },
+    #[error("OKX network request failed ({0})")]
+    Connection(&'static str),
     #[error("invalid OKX response")]
     InvalidResponse,
 }
@@ -152,15 +154,25 @@ pub fn get_json(
     url.query_pairs_mut().extend_pairs(params.iter().copied());
     let clients = http_clients();
     if clients.is_empty() {
-        return Err(OkxError::Connection);
+        return Err(OkxError::Connection("DNS resolution"));
     }
-    let mut last_error = None;
+    let mut last_error = "network connection";
     for client in clients {
         match client.get(url.clone()).headers(headers.clone()).send() {
             Ok(response) if response.status().is_success() => {
                 let body: Value = response.json().map_err(|_| OkxError::InvalidResponse)?;
                 if body.get("code").and_then(Value::as_str) != Some("0") {
-                    return Err(OkxError::ApiResponse);
+                    let code = body
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_owned();
+                    let message = body
+                        .get("msg")
+                        .and_then(Value::as_str)
+                        .map(sanitize_api_message)
+                        .unwrap_or_else(|| "no message".into());
+                    return Err(OkxError::ApiRejected { code, message });
                 }
                 return body
                     .get("data")
@@ -168,12 +180,27 @@ pub fn get_json(
                     .cloned()
                     .ok_or(OkxError::InvalidResponse);
             }
-            Ok(_) => return Err(OkxError::ApiResponse),
-            Err(error) => last_error = Some(error),
+            Ok(response) => return Err(OkxError::ApiHttp(response.status().as_u16())),
+            Err(error) => {
+                last_error = if error.is_timeout() {
+                    "timeout"
+                } else if error.is_connect() {
+                    "connect/TLS"
+                } else {
+                    "request"
+                }
+            }
         }
     }
-    let _ = last_error;
-    Err(OkxError::Connection)
+    Err(OkxError::Connection(last_error))
+}
+
+fn sanitize_api_message(message: &str) -> String {
+    message
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || " ._-/():".contains(*c))
+        .take(120)
+        .collect()
 }
 
 fn http_clients() -> &'static [reqwest::blocking::Client] {
@@ -206,13 +233,15 @@ fn connect_addresses() -> Result<Vec<SocketAddr>, OkxError> {
         }
     }
     for fallback in FALLBACK_IPS {
-        let ip = fallback.parse().map_err(|_| OkxError::Connection)?;
+        let ip = fallback
+            .parse()
+            .map_err(|_| OkxError::Connection("fallback address"))?;
         if seen.insert(ip) {
             result.push(SocketAddr::new(ip, 0));
         }
     }
     if result.is_empty() {
-        return Err(OkxError::Connection);
+        return Err(OkxError::Connection("no resolved addresses"));
     }
     Ok(result)
 }
