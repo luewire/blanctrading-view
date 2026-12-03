@@ -12,6 +12,8 @@ Watchlist is fixed to SOL, XRP, DOGE, SUI, LINK and AVAX USDT linear perpetuals.
 
 Every close is reconciled from OKX position history and recorded in `~/.vibe-trading/demo-trading/forward_test.sqlite3`; the private CSV scorecard is `forward_test.csv`. It contains realized net PnL, R, running win rate, profit factor, and drawdown based on the closed-trade PnL curve. Avoid manual Demo trades/deposits during the evaluation so those metrics remain attributable to the bot. A minimum of 150 closed Demo trades is required before any separate live-readiness review; reaching 150 does not switch the bot to Live.
 
+The Demo learner reads these same closed rows (`r_multiple` plus the three setup features saved at entry: 4H ADX, 4H EMA gap, and 1H pullback distance). It refits a one-split decision tree in memory on each Demo cycle after 30 eligible closes, and blocks only a branch with at least 10 examples and mean net outcome below -0.25R. Before warm-up, with no sufficiently bad branch, or when old rows lack features, deterministic entries remain unchanged. `demo-status` reports sample count and whether a learned filter is active. This is a transparent setup filter, not LLM fine-tuning or a profitability guarantee; it cannot alter sizing, leverage, or account risk limits.
+
 The one-minute Demo timer is installed with the systemd units but is **not enabled by deployment**. It stays off until the Demo key is configured and a human enables it. Enabling the timer starts placing simulated orders on the OKX Demo account.
 
 ```sh

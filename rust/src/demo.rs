@@ -493,6 +493,17 @@ fn make_filled_trade(
         risk_usd,
         equity_before,
         opened_at,
+        adx_4h: signal.adx14_4h,
+        trend_gap_pct: if signal.ema200_4h > Decimal::ZERO {
+            (signal.ema50_4h - signal.ema200_4h).abs() * Decimal::from(100u32) / signal.ema200_4h
+        } else {
+            Decimal::ZERO
+        },
+        pullback_atr: if signal.atr_1h > Decimal::ZERO {
+            (signal.signal_close - signal.ema20_1h).abs() / signal.atr_1h
+        } else {
+            Decimal::ZERO
+        },
     }
 }
 
@@ -916,6 +927,9 @@ pub fn cycle() -> Result<(), String> {
                         risk_usd: trade.risk_usd,
                         equity_before: trade.equity_before,
                         opened_at: trade.opened_at.clone(),
+                        adx_4h: trade.adx_4h,
+                        trend_gap_pct: trade.trend_gap_pct,
+                        pullback_atr: trade.pullback_atr,
                     },
                     size,
                     "Retry safe close while an unprotected Demo position remains open",
@@ -958,6 +972,9 @@ pub fn cycle() -> Result<(), String> {
                         risk_usd: trade.risk_usd,
                         equity_before: trade.equity_before,
                         opened_at: trade.opened_at.clone(),
+                        adx_4h: trade.adx_4h,
+                        trend_gap_pct: trade.trend_gap_pct,
+                        pullback_atr: trade.pullback_atr,
                     },
                     size,
                     "TP/SL bracket verification failed; safe close required",
@@ -1018,6 +1035,7 @@ pub fn cycle() -> Result<(), String> {
     }
 
     let now = now_ms();
+    let learner = crate::demo_learning::Learner::train(&ledger.learning_samples()?);
     for instrument in WATCHLIST {
         let market = match fetch_market_analysis(instrument) {
             Ok(market) => market,
@@ -1026,6 +1044,26 @@ pub fn cycle() -> Result<(), String> {
         let Some(signal) = market.analysis.signal else {
             continue;
         };
+        if !learner.allows(crate::demo_learning::Features {
+            adx_4h: signal.adx14_4h,
+            trend_gap_pct: if signal.ema200_4h > Decimal::ZERO {
+                (signal.ema50_4h - signal.ema200_4h).abs() * Decimal::from(100u32)
+                    / signal.ema200_4h
+            } else {
+                Decimal::ZERO
+            },
+            pullback_atr: if signal.atr_1h > Decimal::ZERO {
+                (signal.signal_close - signal.ema20_1h).abs() / signal.atr_1h
+            } else {
+                Decimal::ZERO
+            },
+        }) {
+            eprintln!(
+                "Demo learner blocked {}: historical low-ADX net R is negative ({} samples).",
+                instrument, learner.samples
+            );
+            continue;
+        }
         let Some(recent_h1) = parse_candle_close(&market.h1, HOUR_MS, now) else {
             continue;
         };
@@ -1080,13 +1118,25 @@ pub fn status() -> Result<String, String> {
     let count = ledger.closed_trade_count()?;
     let open = ledger.open_trades()?.len();
     Ok(format!(
-        "OKX Demo strategy: {}\nClosed Demo trades: {} / 150\nTracked open positions: {}\nRisk/trade: 2% • max positions: 2 • total risk: 4% • daily stop: 6% UTC • leverage max: 10x\nLive trading route: unavailable.",
+        "OKX Demo strategy: {}\nClosed Demo trades: {} / 150\nLearner: {} ({} eligible closed trades; warm-up {}); mean net R {}\nTracked open positions: {}\nRisk/trade: 2% • max positions: 2 • total risk: 4% • daily stop: 6% UTC • leverage max: 10x\nLive trading route: unavailable.",
         if configured {
             "credentials are present"
         } else {
             "credentials not configured"
         },
         count,
+        if count >= crate::demo_learning::WARMUP_TRADES
+            && crate::demo_learning::Learner::train(&ledger.learning_samples()?)
+                .split
+                .is_some()
+        {
+            "filtering historically weak setup branch"
+        } else {
+            "warm-up / no filter"
+        },
+        ledger.learning_samples()?.len(),
+        crate::demo_learning::WARMUP_TRADES,
+        crate::demo_learning::Learner::train(&ledger.learning_samples()?).mean_net_r,
         open
     ))
 }

@@ -29,6 +29,9 @@ pub struct DemoTrade {
     pub risk_usd: Decimal,
     pub equity_before: Decimal,
     pub opened_at: String,
+    pub adx_4h: Decimal,
+    pub trend_gap_pct: Decimal,
+    pub pullback_atr: Decimal,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +49,9 @@ pub struct OpenDemoTrade {
     pub risk_usd: Decimal,
     pub equity_before: Decimal,
     pub opened_at: String,
+    pub adx_4h: Decimal,
+    pub trend_gap_pct: Decimal,
+    pub pullback_atr: Decimal,
 }
 
 pub struct DemoLedger {
@@ -181,6 +187,9 @@ impl DemoLedger {
                     net_pnl_usd TEXT,
                     r_multiple TEXT,
                     close_reason TEXT
+                    ,adx_4h TEXT NOT NULL DEFAULT '0'
+                    ,trend_gap_pct TEXT NOT NULL DEFAULT '0'
+                    ,pullback_atr TEXT NOT NULL DEFAULT '0'
                  );
                  CREATE INDEX IF NOT EXISTS idx_demo_trade_open ON demo_trades(closed_at, instrument);
                  CREATE TABLE IF NOT EXISTS demo_daily_equity (
@@ -194,6 +203,30 @@ impl DemoLedger {
                  );",
             )
             .map_err(|_| "Could not initialize Demo ledger schema.")?;
+        // Idempotent migration for ledgers created before the learner features.
+        let mut columns = connection
+            .prepare("PRAGMA table_info(demo_trades)")
+            .map_err(|_| "Could not inspect Demo ledger schema.")?;
+        let names = columns
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|_| "Could not inspect Demo ledger columns.")?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "Could not read Demo ledger columns.")?;
+        drop(columns);
+        for (name, declaration) in [
+            ("adx_4h", "TEXT NOT NULL DEFAULT '0'"),
+            ("trend_gap_pct", "TEXT NOT NULL DEFAULT '0'"),
+            ("pullback_atr", "TEXT NOT NULL DEFAULT '0'"),
+        ] {
+            if !names.iter().any(|existing| existing == name) {
+                connection
+                    .execute(
+                        &format!("ALTER TABLE demo_trades ADD COLUMN {name} {declaration}"),
+                        [],
+                    )
+                    .map_err(|_| "Could not migrate Demo learner features.")?;
+            }
+        }
         for suffix in ["-wal", "-shm", "-journal"] {
             let sidecar = directory.join(format!("forward_test.sqlite3{suffix}"));
             if let Ok(sidecar_meta) = fs::symlink_metadata(&sidecar) {
@@ -296,8 +329,8 @@ impl DemoLedger {
         tx.execute(
             "INSERT OR IGNORE INTO demo_trades(
                 signal_id,order_id,position_id,algo_client_id,instrument,direction,contracts,contract_value,leverage,
-                entry_price,stop_price,target_price,risk_usd,equity_before,opened_at
-             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                entry_price,stop_price,target_price,risk_usd,equity_before,opened_at,adx_4h,trend_gap_pct,pullback_atr
+             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
             params![
                 trade.signal_id,
                 trade.order_id,
@@ -314,6 +347,7 @@ impl DemoLedger {
                 trade.risk_usd.to_string(),
                 trade.equity_before.to_string(),
                 trade.opened_at,
+                trade.adx_4h.to_string(), trade.trend_gap_pct.to_string(), trade.pullback_atr.to_string(),
             ],
         )
         .map_err(|_| "Could not save Demo fill.".to_string())?;
@@ -323,7 +357,7 @@ impl DemoLedger {
 
     pub fn open_trades(&self) -> Result<Vec<OpenDemoTrade>, String> {
         let mut statement = self.connection.prepare(
-            "SELECT signal_id,position_id,algo_client_id,instrument,direction,contracts,contract_value,entry_price,stop_price,target_price,risk_usd,equity_before,opened_at FROM demo_trades WHERE closed_at IS NULL ORDER BY opened_at",
+            "SELECT signal_id,position_id,algo_client_id,instrument,direction,contracts,contract_value,entry_price,stop_price,target_price,risk_usd,equity_before,opened_at,adx_4h,trend_gap_pct,pullback_atr FROM demo_trades WHERE closed_at IS NULL ORDER BY opened_at",
         ).map_err(|_| "Could not query open Demo trades.")?;
         let rows = statement
             .query_map([], |row| {
@@ -341,6 +375,9 @@ impl DemoLedger {
                     row.get::<_, String>(10)?,
                     row.get::<_, String>(11)?,
                     row.get::<_, String>(12)?,
+                    row.get::<_, String>(13)?,
+                    row.get::<_, String>(14)?,
+                    row.get::<_, String>(15)?,
                 ))
             })
             .map_err(|_| "Could not read open Demo trades.")?;
@@ -359,6 +396,9 @@ impl DemoLedger {
                 risk_usd,
                 equity_before,
                 opened_at,
+                adx_4h,
+                trend_gap_pct,
+                pullback_atr,
             ) = row.map_err(|_| "Could not read open Demo trade.")?;
             Ok(OpenDemoTrade {
                 signal_id,
@@ -374,6 +414,9 @@ impl DemoLedger {
                 risk_usd: parse_decimal(&risk_usd)?,
                 equity_before: parse_decimal(&equity_before)?,
                 opened_at,
+                adx_4h: parse_decimal(&adx_4h)?,
+                trend_gap_pct: parse_decimal(&trend_gap_pct)?,
+                pullback_atr: parse_decimal(&pullback_atr)?,
             })
         })
         .collect()
@@ -567,6 +610,32 @@ impl DemoLedger {
             )
             .map(|count| usize::try_from(count).unwrap_or(0))
             .map_err(|_| "Could not count closed Demo trades.".into())
+    }
+
+    pub fn learning_samples(&self) -> Result<Vec<crate::demo_learning::Sample>, String> {
+        let mut statement = self.connection.prepare("SELECT adx_4h,trend_gap_pct,pullback_atr,r_multiple FROM demo_trades WHERE closed_at IS NOT NULL AND CAST(adx_4h AS REAL)>0 AND r_multiple IS NOT NULL ORDER BY closed_at")
+            .map_err(|_| "Could not query Demo learning history.")?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(|_| "Could not read Demo learning history.")?;
+        rows.map(|row| {
+            let (adx_4h, trend_gap_pct, pullback_atr, net_r) =
+                row.map_err(|_| "Could not read Demo learning sample.")?;
+            Ok(crate::demo_learning::Sample {
+                adx_4h: parse_decimal(&adx_4h)?,
+                trend_gap_pct: parse_decimal(&trend_gap_pct)?,
+                pullback_atr: parse_decimal(&pullback_atr)?,
+                net_r: parse_decimal(&net_r)?,
+            })
+        })
+        .collect()
     }
 
     pub fn milestone_sent(&self, name: &str) -> Result<bool, String> {
