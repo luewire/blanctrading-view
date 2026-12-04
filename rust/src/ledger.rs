@@ -554,6 +554,15 @@ impl PaperLedger {
         rows.map(|row| row.map_err(LedgerError::from)).collect()
     }
 
+    pub fn recent_trades(&self, limit: usize) -> Result<Vec<PaperRecord>, LedgerError> {
+        let _guard = Self::lock(&self._lock)?;
+        let mut stmt = self.connection.prepare(
+            "SELECT id,inst_id,market_type,side,status,entry_low,entry_high,entry_price,stop_price,initial_stop_price,target_price,liquidation_price,size,remaining_size,unit_multiplier,notional_usd,simulated_leverage,entry_fee_usd,partial_pnl_usd,partial_done,best_price,last_price,day_mark,day_mark_date,expires_at,reason,mark_at_stage,opened_at,closed_at,exit_price,pnl_usd,daily_pnl_usd,last_observed_at FROM paper_trades ORDER BY rowid DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit.min(20) as i64], read_record)?;
+        rows.map(|row| row.map_err(LedgerError::from)).collect()
+    }
+
     pub fn closed_trades(&self) -> Result<Vec<ClosedTrade>, LedgerError> {
         let _guard = Self::lock(&self._lock)?;
         let mut stmt = self.connection.prepare(

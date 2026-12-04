@@ -43,6 +43,18 @@ async fn main() -> ExitCode {
                 }
             };
         }
+        Some("paper-history") => {
+            return match blanc_trading::paper_service::paper_history(10) {
+                Ok(value) => {
+                    println!("{value}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("Paper history unavailable: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Some("paper-monitor-once") => {
             return match blanc_trading::paper_service::monitor_paper_trades() {
                 Ok(value) => {
@@ -158,7 +170,7 @@ async fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: blanc-trading mcp-market|mcp-account|mcp-paper|mcp-telegram|telegram-listener|analysis|paper-status|paper-monitor-once|paper-training|paper-backup|demo-configure|demo-check [--notify]|demo-cycle|demo-status|demo-scorecard"
+                "Usage: blanc-trading mcp-market|mcp-account|mcp-paper|mcp-telegram|telegram-listener|analysis|paper-status|paper-history|paper-monitor-once|paper-training|paper-backup|demo-configure|demo-check [--notify]|demo-cycle|demo-status|demo-scorecard"
             );
             return ExitCode::from(2);
         }

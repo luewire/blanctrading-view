@@ -23,7 +23,7 @@ The one-minute Demo timer is installed with the systemd units but is **not enabl
 sudo systemctl enable --now vibe-trading-rust-demo-cycle.timer
 ```
 
-The Telegram listener responds to `/check` and `/analyze` with a deterministic, read-only market report. `demo-check --notify` sends the same report, while `demo-cycle` is the only command that can submit Demo orders. `demo-scorecard` sends the scorecard to the configured private chat.
+The Telegram listener responds to `/check` and `/analyze` with a deterministic, read-only market report, and `/history` with the ten latest records from the local paper ledger. `/history` does not query OKX trade history. `demo-check --notify` sends the same report, while `demo-cycle` is the only command that can submit Demo orders. `demo-scorecard` sends the scorecard to the configured private chat.
 
 For API behavior, see the [official OKX API v5 documentation](https://www.okx.com/docs-v5/en/), especially Demo Trading headers, contract metadata, order placement with attached TP/SL, and positions history.
 
@@ -46,9 +46,10 @@ The migration script is a separate system-wide cutover and removes the old Pytho
 ## Commands
 
 - `blanc-trading mcp-market|mcp-account|mcp-paper|mcp-telegram` — start an MCP stdio server.
-- `blanc-trading telegram-listener` — poll the configured private Telegram chat for `/check` and `/analyze`.
+- `blanc-trading telegram-listener` — poll the configured private Telegram chat for `/check`, `/analyze`, and `/history`.
 - `blanc-trading analysis --manual|--scheduled` — run one AI analysis cycle.
 - `blanc-trading paper-status` — display paper risk and position status.
+- `blanc-trading paper-history` — display up to ten recent local paper-ledger records.
 - `blanc-trading paper-monitor-once` — refresh open paper positions and send close alerts.
 - `blanc-trading paper-training --start|--report` — manage the seven-day forward-test.
 - `blanc-trading paper-backup` — integrity-check, rotate, and send a private ledger backup.

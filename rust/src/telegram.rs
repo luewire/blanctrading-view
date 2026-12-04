@@ -389,6 +389,19 @@ pub fn listen() -> Result<(), String> {
                         } else {
                             &first
                         };
+                        if command == "/history" {
+                            save_state(&path, &state)?;
+                            let history =
+                                crate::paper_service::paper_history(10).unwrap_or_else(|_| {
+                                    "Riwayat paper belum bisa dibaca. Coba lagi sebentar.".into()
+                                });
+                            call(
+                                &config,
+                                "sendMessage",
+                                &json!({"chat_id":config.chat_id,"text":history}),
+                            )?;
+                            continue;
+                        }
                         if !matches!(command, "/check" | "/analyze") {
                             continue;
                         }

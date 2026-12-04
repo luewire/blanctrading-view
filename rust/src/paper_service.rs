@@ -331,6 +331,68 @@ pub fn active_records() -> Result<Vec<PaperRecord>, String> {
         .map_err(|_| "Paper ledger could not be read.".to_string())
 }
 
+/// Formats the most recent local paper-ledger records for Telegram.
+pub fn paper_history(limit: usize) -> Result<String, String> {
+    let ledger =
+        PaperLedger::open_default().map_err(|_| "Paper ledger unavailable.".to_string())?;
+    let records = ledger
+        .recent_trades(limit.clamp(1, 10))
+        .map_err(|_| "Paper ledger could not be read.".to_string())?;
+    if records.is_empty() {
+        return Ok("📚 RIWAYAT PAPER\nBelum ada trade paper yang tercatat.".into());
+    }
+
+    let mut lines = vec![
+        format!("📚 RIWAYAT PAPER — {} TERBARU", records.len()),
+        "Ledger simulasi lokal; bukan histori order/fill OKX.".into(),
+    ];
+    for (index, record) in records.iter().enumerate() {
+        let trade = &record.trade;
+        let side = if trade.side == Side::Long {
+            "LONG"
+        } else {
+            "SHORT"
+        };
+        let status = format!("{:?}", trade.status).to_ascii_uppercase();
+        let timestamp = record
+            .closed_at
+            .as_deref()
+            .or(record.opened_at.as_deref())
+            .unwrap_or(&record.expires_at);
+        let timestamp = chrono::DateTime::parse_from_rfc3339(timestamp)
+            .map(|time| {
+                time.with_timezone(&Jakarta)
+                    .format("%d %b %H:%M WIB")
+                    .to_string()
+            })
+            .unwrap_or_else(|_| "waktu tidak tersedia".into());
+        let entry = trade
+            .entry_price
+            .map(|price| price.to_string())
+            .unwrap_or_else(|| format!("{}–{} (zona)", trade.entry_low, trade.entry_high));
+        let exit = record
+            .exit_price
+            .map(|price| price.to_string())
+            .unwrap_or_else(|| "—".into());
+        let pnl = record
+            .pnl_usd
+            .map(|value| format!("{:+.2}", value))
+            .unwrap_or_else(|| "belum realized".into());
+        lines.push(format!(
+            "\n{}. {} • {} {} • {}\nEntry {} → Exit {} • PnL {} USD",
+            index + 1,
+            timestamp,
+            trade.instrument,
+            side,
+            status,
+            entry,
+            exit,
+            pnl
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
 /// Monitors simulated entries/exits using fresh public OKX prices.
 pub fn monitor_paper_trades() -> Result<Value, String> {
     let mut ledger =
