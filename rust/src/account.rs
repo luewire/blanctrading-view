@@ -96,7 +96,7 @@ fn signed_get(path: &str, params: &[(&str, &str)]) -> Result<Vec<Value>, String>
     // Send the exact canonical path used in the prehash instead of rebuilding
     // the query string a second time in the transport layer.
     get_json(&request_path, &[], headers)
-        .map_err(|error| format!("OKX read-only account request failed: {error}"))
+        .map_err(|error| format!("OKX read-only request failed for {request_path}: {error}"))
 }
 
 fn amount(value: &Value) -> Option<Decimal> {
