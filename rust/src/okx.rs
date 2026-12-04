@@ -151,7 +151,9 @@ pub fn get_json(
         return Err(OkxError::InvalidEndpoint);
     }
     let mut url = Url::parse(&format!("{BASE}{path}")).map_err(|_| OkxError::InvalidEndpoint)?;
-    url.query_pairs_mut().extend_pairs(params.iter().copied());
+    if !params.is_empty() {
+        url.query_pairs_mut().extend_pairs(params.iter().copied());
+    }
     let clients = http_clients();
     if clients.is_empty() {
         return Err(OkxError::Connection("DNS resolution"));

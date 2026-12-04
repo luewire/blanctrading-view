@@ -68,9 +68,11 @@ fn signed_get(path: &str, params: &[(&str, &str)]) -> Result<Vec<Value>, String>
     let creds = credentials()?;
     let mut url = Url::parse(&format!("https://openapi.okx.com{path}"))
         .map_err(|_| "OKX account endpoint is invalid.".to_string())?;
-    url.query_pairs_mut().extend_pairs(params.iter().copied());
+    if !params.is_empty() {
+        url.query_pairs_mut().extend_pairs(params.iter().copied());
+    }
     let mut request_path = url.path().to_owned();
-    if let Some(query) = url.query() {
+    if let Some(query) = url.query().filter(|query| !query.is_empty()) {
         request_path.push_str(&format!("?{query}"));
     }
     let timestamp = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
