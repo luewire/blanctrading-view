@@ -23,7 +23,7 @@ The one-minute Demo timer is installed with the systemd units but is **not enabl
 sudo systemctl enable --now vibe-trading-rust-demo-cycle.timer
 ```
 
-The Telegram listener responds to `/check` and `/analyze` with a deterministic, read-only market report, and `/history` with the ten latest records from the local paper ledger. `/history` does not query OKX trade history. `demo-check --notify` sends the same report, while `demo-cycle` is the only command that can submit Demo orders. `demo-scorecard` sends the scorecard to the configured private chat.
+The Telegram listener responds to `/check` and `/analyze` with a deterministic, read-only market report, `/history` with the ten latest records from the local paper ledger, `/trader-news` with linked CoinDesk RSS headlines, and `/trader-copycat UNIQUE_CODE` with publicly visible OKX lead-trader swap positions and recent closed positions. `/history` is not OKX order history. The research commands are read-only and never create signals or orders. Public copy-trading data can be delayed or hidden and must not be treated as a live feed. `demo-check --notify` sends the same market report, while `demo-cycle` is the only command that can submit Demo orders. `demo-scorecard` sends the scorecard to the configured private chat.
 
 For API behavior, see the [official OKX API v5 documentation](https://www.okx.com/docs-v5/en/), especially Demo Trading headers, contract metadata, order placement with attached TP/SL, and positions history.
 
@@ -34,6 +34,10 @@ The existing AGGRESSIVE local paper profile remains separate; it never sends ord
 ## Paper strategy
 
 The selected paper profile is AGGRESSIVE: up to 1% risk per signal, 3% aggregate open stop risk, 3% daily stop, and 50x as a maximum simulated perpetual leverage ceiling. Risk and exchange position tiers reduce the actual simulated size and leverage. Spot is long-only. A pending entry expires after six hours. The simulator books a 50% partial exit at 1R, moves the remaining stop to break-even, and trails at 1.5 ATR where fresh candle data is available. Multiple paper positions are allowed only under aggregate risk and virtual margin caps.
+
+## Trader-skill adaptation
+
+The stock-specific SEC 13F, Congress filing, tax-lot, and US earnings modules are not used for OKX swaps. Their budget and pre-trade risk-gate ideas are already represented by `demo_sizing`, `demo_strategy`, and the paper ledger: proposed size is derived from current equity and stop distance, then checked against contract rules, open-risk, position-count, and daily-loss limits before any Demo order path. `/trader-news` is a separate read-only headline digest. `/trader-copycat UNIQUE_CODE` adapts the public-investor lookup into a view of an OKX lead trader's publicly visible positions and recent history; it is not an execution copier and does not infer that their position is suitable for this account.
 
 Starting capital uses Funding plus Trading equity; Earn is excluded. Virtual reallocation changes only the Rust simulation. It never moves exchange assets.
 
@@ -46,7 +50,7 @@ The migration script is a separate system-wide cutover and removes the old Pytho
 ## Commands
 
 - `blanc-trading mcp-market|mcp-account|mcp-paper|mcp-telegram` — start an MCP stdio server.
-- `blanc-trading telegram-listener` — poll the configured private Telegram chat for `/check`, `/analyze`, and `/history`.
+- `blanc-trading telegram-listener` — poll the configured private Telegram chat for `/check`, `/analyze`, `/history`, `/trader-news`, and `/trader-copycat UNIQUE_CODE`.
 - `blanc-trading analysis --manual|--scheduled` — run one AI analysis cycle.
 - `blanc-trading paper-status` — display paper risk and position status.
 - `blanc-trading paper-history` — display up to ten recent local paper-ledger records.

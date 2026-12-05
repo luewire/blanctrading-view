@@ -389,6 +389,31 @@ pub fn listen() -> Result<(), String> {
                         } else {
                             &first
                         };
+                        if command == "/trader-news" {
+                            save_state(&path, &state)?;
+                            let report =
+                                crate::research::news_digest().unwrap_or_else(|error| error);
+                            call(
+                                &config,
+                                "sendMessage",
+                                &json!({"chat_id":config.chat_id,"text":report}),
+                            )?;
+                            continue;
+                        }
+                        if command == "/trader-copycat" {
+                            save_state(&path, &state)?;
+                            let report = match text.split_whitespace().nth(1) {
+                                Some(code) => crate::research::copycat_digest(code)
+                                    .unwrap_or_else(|error| error),
+                                None => "Format: /trader-copycat UNIQUE_CODE\nMasukkan uniqueCode dari profil lead trader OKX. Data hanya dipantau; bot tidak menyalin order.".into(),
+                            };
+                            call(
+                                &config,
+                                "sendMessage",
+                                &json!({"chat_id":config.chat_id,"text":report}),
+                            )?;
+                            continue;
+                        }
                         if command == "/history" {
                             save_state(&path, &state)?;
                             let history =

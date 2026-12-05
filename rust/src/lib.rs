@@ -16,6 +16,7 @@ pub mod okx;
 pub mod paper;
 pub mod paper_service;
 pub mod profile;
+pub mod research;
 pub mod risk;
 pub mod runner;
 pub mod scanner;
